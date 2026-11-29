@@ -59,6 +59,7 @@ The gear opens the settings.
 - **Send after silence** (default 3 s). How long a pause ends what you say.
 - **Hang up after quiet** (default 2 min). How long the call stays open without speech.
 - **Wait for T3** (default 3 min). After this, a slow answer stays in T3 and the popup keeps listening.
+- **Sleep when quiet** (beta, default off). An open call uses your limit even in silence or while muted. With this on, the call sleeps after 15 quiet seconds or when you mute, and wakes as soon as you talk. What you say while it reconnects is recorded and sent, so you don't have to repeat it. Voices in the room can wake it too.
 - **Voice** and **Microphone** apply from the next call.
 
 <br clear="right">
