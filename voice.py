@@ -190,8 +190,8 @@ def post_json(url, body, headers=None):
     return result
 
 
-def steer(path, thread, text):
-    """Send speech to T3 like the user's Enter: steer a running turn, otherwise start one."""
+def mcp(path, tool, arguments):
+    """Call one tool on T3's MCP server through the T3 Voice link and return its result."""
     link = json.loads(path.read_text(encoding="utf-8"))
     headers = {"Authorization": f"Bearer {link['token']}", "MCP-Protocol-Version": "2025-06-18"}
     url = f"{link['origin']}/mcp"
@@ -203,14 +203,30 @@ def steer(path, thread, text):
             headers["Mcp-Session-Id"] = started["_session"]
         post_json(url, {"jsonrpc": "2.0", "method": "notifications/initialized"}, headers)
         result = post_json(url, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
-            "name": "t3_thread_send", "arguments": {"threadId": thread, "message": text, "mode": "auto"}}}, headers)
+            "name": tool, "arguments": arguments}}, headers)
     except urllib.error.HTTPError as error:
         if error.code == 401:
             path.unlink()
             raise RuntimeError("The T3 link expired. Call back to link again.") from None
         raise
     if "error" in result or result["result"].get("isError"):
-        raise RuntimeError("T3 could not take the update.")
+        raise RuntimeError(f"T3 could not run {tool}.")
+    return result["result"].get("structuredContent")
+
+
+def steer(path, thread, text):
+    """Send speech to T3 like the user's Enter: steer a running turn, otherwise start one."""
+    mcp(path, "t3_thread_send", {"threadId": thread, "message": text, "mode": "auto"})
+
+
+def recent_threads(path):
+    """Unsettled top-level threads across projects, newest first, with their project's name."""
+    projects = {project["id"]: project["title"] for project in mcp(path, "t3_project_list", {"limit": 200})["projects"]}
+    threads = mcp(path, "t3_thread_list", {"allProjects": True, "includeSubagents": False, "settled": False, "limit": 15})
+    return [dict(id=thread["threadId"], title=thread["title"], project=projects.get(thread["projectId"], ""),
+                 working=thread["status"] in ("preparing", "queued", "starting", "running", "waiting"),
+                 updated=thread["updatedAt"])
+            for thread in threads["threads"]]
 
 
 @asynccontextmanager
@@ -265,7 +281,7 @@ async def talk(request, home, view):
             raise RuntimeError("This account is not signed in. Choose Add account.")
         relay = "Relay audio to the client. If backing Codex gets a request, respond only RELAY_IDLE. Do not do the task."
         voice = (await codex.rpc("thread/start", {"cwd":str(home), "ephemeral":True,
-            "modelProvider":"openai", "sandbox":"read-only", "approvalPolicy":"never", "baseInstructions":relay,
+            "modelProvider":"openai", "model":"gpt-6-luna", "config":{"model_reasoning_effort":"low"}, "sandbox":"read-only", "approvalPolicy":"never", "baseInstructions":relay,
             "developerInstructions":relay, "selectedCapabilityRoots":[], "dynamicTools":[]} ))["thread"]["id"]
         try:
             voices = (await codex.rpc("thread/realtime/listVoices", {}))["voices"]
@@ -367,6 +383,9 @@ async def conversation(codex, voice, request, view):
     mic_task = asyncio.create_task(sync_mic())
     try:
         view.set("listening")
+        if request.get("announce"):
+            await speak(f"Connected to {view.title}.")
+            view.set("listening")
         while True:
             try:
                 spoken = await watch(asyncio.wait_for(requests.get(), view.settings["idle"] * 60))
@@ -437,6 +456,8 @@ class View:
         self.settings = {name: default for name, (default, *_) in SETTINGS.items()} | {"voice": "", "mic": "", "appearance": "system", "light": "t3", "dark": "t3"}
         self.voices = []
         self.mics = []
+        self.thread = ""
+        self.threads = None
         self.muted = False
         self.t0 = self.t1 = None
         self.mute_changed = asyncio.Event()
@@ -482,7 +503,8 @@ class View:
             data = dict(state=self.state, note=self.note, title=self.title, account=self.account,
                         accounts=[dict(name=name, limited=name in self.limited) for name in self.accounts],
                         device=self.device, muted=self.muted, t0=self.t0, t1=self.t1,
-                        settings=self.settings, ranges=SETTINGS, voices=self.voices, mics=self.mics)
+                        settings=self.settings, ranges=SETTINGS, voices=self.voices, mics=self.mics,
+                        thread=self.thread, threads=self.threads)
             self.window.evaluate_js(f"update({json.dumps(data)})")
 
 
@@ -543,6 +565,7 @@ class Calls:
                 raise ValueError("Invalid T3 thread.")
             info = await t3(request["cli"], "show", "--json", "--messages", "0", request["thread"])
             view.title = info["thread"]["title"]
+            view.thread = request["thread"]
             link = self.selected.parent / "t3-link.json"
             if not link.exists() or json.loads(link.read_text(encoding="utf-8"))["expires"] < time() + 600:
                 await copy_sign_in_code(request["cli"])
@@ -581,9 +604,10 @@ class Calls:
         self.view.set("ended")
         await self.stop()
 
-    async def call_back(self):
+    async def call_back(self, announce=False):
+        """Call the current thread. After a switch to another thread, the call says that thread's name."""
         await self.stop()
-        self.active = asyncio.create_task(self.run(self.current))
+        self.active = asyncio.create_task(self.run({**self.current, "announce": announce}))
 
     async def choose_account(self, name):
         redial = self.active and not self.active.done()
@@ -644,7 +668,24 @@ class Calls:
         except (RuntimeError, OSError, TimeoutError) as error:
             view.set(view.state, str(error).splitlines()[0] or "Sign-in took too long. Try again.")
 
+    async def load_threads(self):
+        view = self.view
+        view.threads = None
+        view.push()
+        try:
+            view.threads = await asyncio.to_thread(recent_threads, self.selected.parent / "t3-link.json")
+        except (RuntimeError, OSError, KeyError):
+            view.threads = []
+        view.push()
+
+    def switch_thread(self, thread):
+        """Move the call to another thread the way /voice does, so the switch announces the new thread."""
+        with NamedTemporaryFile(dir=self.inbox.parent, mode="w", encoding="utf-8", delete=False) as update:
+            json.dump(dict(thread=thread, cli=self.current["cli"], launch=time_ns()), update)
+        Path(update.name).replace(self.inbox)
+
     async def watch(self, inbox):
+        self.inbox = inbox
         """Follow /voice launches until the popup closes."""
         try:
             while not self.view.closed.is_set():
@@ -653,10 +694,11 @@ class Calls:
                 except FileNotFoundError:
                     request = None
                 if request and request["launch"] != (self.current or {}).get("launch"):
-                    switch = not self.current or request["thread"] != self.current["thread"] or self.active.done()
+                    moved = bool(self.current) and request["thread"] != self.current["thread"]
+                    switch = moved or not self.current or self.active.done()
                     self.current = request
                     if switch:
-                        await self.call_back()
+                        await self.call_back(announce=moved)
                 await asyncio.sleep(.1)
         finally:
             pending = [task for task in (self.active, self.signing_in) if task]
@@ -738,6 +780,12 @@ class Api:
 
     def add_account(self, name):
         self._run(self._calls.add_account(name))
+
+    def list_threads(self):
+        self._run(self._calls.load_threads())
+
+    def switch_thread(self, thread):
+        self._view.loop.call_soon_threadsafe(self._calls.switch_thread, thread)
 
     def change_setting(self, name, value):
         self._view.loop.call_soon_threadsafe(self._calls.change, name, value)

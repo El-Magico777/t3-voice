@@ -17,7 +17,19 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
 .bars i:nth-child(2){animation-delay:-.2s}.bars i:nth-child(3){animation-delay:-.45s}.bars i:nth-child(4){animation-delay:-.1s}.bars i:nth-child(5){animation-delay:-.6s}
 @keyframes wave{0%,100%{height:25%}50%{height:100%}}
 .top{display:flex;align-items:center;gap:6px;padding:10px 8px 0 12px}
-.title{flex:1;min-width:0;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pick-thread{all:unset;flex:1;min-width:0;display:flex;align-items:center;gap:4px;cursor:pointer;border-radius:6px}
+.pick-thread svg{width:11px;height:11px;flex:none;color:var(--muted)}
+.title{min-width:0;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.threads{display:none;position:absolute;left:8px;right:8px;top:32px;z-index:3;padding:4px;border:1px solid var(--border);border-radius:8px;background:var(--raised);box-shadow:0 8px 20px -6px #0008;max-height:260px;overflow:auto}
+.threads.open{display:block}
+.threads .group{font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);padding:6px 8px 2px}
+.threads .empty{font-size:12px;color:var(--muted);padding:6px 8px}
+.threads button{all:unset;box-sizing:border-box;width:100%;display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:6px;font-size:12px;color:var(--text);cursor:pointer}
+.threads button:hover{background:var(--control)}
+.threads button.on{color:var(--accent)}
+.threads .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.threads small{color:var(--muted);font-size:10.5px;flex:none}
+.threads .dot{width:6px;height:6px;border-radius:50%;background:var(--warning);flex:none}
 .clock{display:none;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .controls{display:flex;align-items:center;gap:6px;padding:8px 10px 10px 12px}
 .state{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;color:var(--muted);white-space:nowrap}
@@ -83,7 +95,7 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
 <body>
 <div class="pop" id="pop" data-s="connecting" role="group" aria-label="T3 Voice">
   <div class="top">
-    <span class="title" id="title">T3 Voice</span>
+    <button class="pick-thread" id="pick-thread" title="Switch thread"><span class="title" id="title">T3 Voice</span><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
     <span class="clock" id="clock"></span>
     <button class="b gear" id="gear" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></button>
     <button class="b x" id="close" aria-label="Close window" title="Close">✕</button>
@@ -94,6 +106,7 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
     <button class="b end" id="hang" aria-label="Hang up" title="Hang up"><svg viewBox="0 0 24 24"><path d="M3 14q9-8 18 0l-1.5 3.5-4.5-1.2v-2.6q-3-1-6 0v2.6L4.5 17.5z" fill="currentColor" stroke="none"/></svg></button>
     <button class="b call" id="call" aria-label="Call back" title="Call back"><svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2" fill="currentColor" stroke="none"/></svg><span>Call back</span></button>
   </div>
+  <div class="threads" id="threads"></div>
   <div class="settings" id="settings"></div>
 </div>
 <script>
@@ -388,6 +401,7 @@ function update(next) {
   $('slash').setAttribute('visibility', s === 'muted' ? 'visible' : 'hidden');
   applyTheme();
   if ($('settings').classList.contains('open')) renderSettings();
+  renderThreads();
 }
 // Re-render only when the panel's content changed, so an open dropdown or a typed name survives state updates.
 function renderSettings(force) {
@@ -507,6 +521,52 @@ $('mute').onclick = () => api().toggle_mute();
 $('hang').onclick = () => api().hang_up();
 $('call').onclick = () => api().call_back();
 $('close').onclick = () => { pop.classList.add('gone'); setTimeout(() => api().close(), 300); };
+// The thread picker: recent unsettled threads from T3, grouped by project. Picking one switches the call.
+function ago(iso) {
+  const minutes = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  return minutes < 1 ? 'now' : minutes < 60 ? `${minutes} min` : minutes < 1440 ? `${Math.round(minutes / 60)} h` : `${Math.round(minutes / 1440)} d`;
+}
+function renderThreads() {
+  const list = $('threads');
+  if (!list.classList.contains('open')) return;
+  list.replaceChildren();
+  const empty = text => { const line = document.createElement('div'); line.className = 'empty'; line.textContent = text; list.append(line); };
+  if (S.threads == null) empty('Loading threads…');
+  else if (!S.threads.length) empty('No open threads found.');
+  let project;
+  for (const thread of S.threads || []) {
+    if (thread.project !== project) {
+      project = thread.project;
+      const group = document.createElement('div');
+      group.className = 'group';
+      group.textContent = project;
+      list.append(group);
+    }
+    const item = document.createElement('button');
+    item.classList.toggle('on', thread.id === S.thread);
+    if (thread.working) item.insertAdjacentHTML('beforeend', '<span class="dot"></span>');
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = thread.title;
+    const time = document.createElement('small');
+    time.textContent = ago(thread.updated);
+    item.append(name, time);
+    item.onclick = () => { closeThreads(); if (thread.id !== S.thread) api().switch_thread(thread.id); };
+    list.append(item);
+  }
+  // Grow the popup so the floating list fits inside the window.
+  pop.style.minHeight = (list.offsetTop + list.offsetHeight + 8) + 'px';
+}
+function closeThreads() {
+  $('threads').classList.remove('open');
+  pop.style.minHeight = '';
+}
+$('pick-thread').onclick = () => {
+  if ($('threads').classList.contains('open')) return closeThreads();
+  $('threads').classList.add('open');
+  renderThreads();
+  api().list_threads();
+};
 $('gear').onclick = () => {
   const open = $('settings').classList.toggle('open');
   $('gear').classList.toggle('on', open);
