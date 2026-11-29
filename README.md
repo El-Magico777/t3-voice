@@ -84,6 +84,8 @@ You can also create the T3 sign-in code yourself, in T3 under Settings → Shari
 - **End of a sentence.** Codex hands a sentence over when its voice model judges it complete. Short fragments can wait for a long time, so the app also sends what you said after **Send after silence**.
 - **Talking while T3 works.** Your words go to the running turn at once, in `auto` mode, as if you pressed Enter in T3: they steer the running turn, or start a new turn if the thread is idle.
 - **Long or slow answers.** An answer over about 4,000 bytes is not read aloud; the popup shows "Long answer is in T3". If T3 needs longer than **Wait for T3**, the popup shows "Answer is in T3" and keeps listening.
+- **Other sound on the PC.** Apps that show up in Windows' media controls, such as a browser tab, Spotify or Media Player, pause when the call starts listening and resume when it ends. They stay paused through a thread switch. Anything you resume or close yourself during the call is left alone.
+- **Sleeping (beta).** With **Sleep when quiet** on, the call sleeps after 15 quiet seconds or as soon as you mute. Speech wakes it, and so do unmuting and an answer that is ready to be read aloud. Waking takes one to three seconds, but you can talk straight away. If a wake hears no words within 5 seconds, the call goes back to sleep. Any voice in the room can wake it, so mute when others are talking.
 - **Access modes.** The access mode you approve is a ceiling: T3 Voice can only send to threads that run in that mode or a lower one. What your agent may do depends on the thread's own mode.
 
 </details>
@@ -92,6 +94,8 @@ You can also create the T3 sign-in code yourself, in T3 under Settings → Shari
 <summary><b>How it works</b></summary>
 
 - `voice.py` starts `codex app-server` for the chosen account and opens a realtime v3 session with client-managed handoffs. The WebRTC call runs inside the popup, `popup.html` in WebView2, which handles the microphone, echo cancellation and playback.
+- Sleeping stops the realtime session with `thread/realtime/stop` and waking starts a new one on the same voice thread. The microphone and `codex app-server` stay open. An audio worklet sits between the microphone and the call. While the call sleeps, it detects speech and keeps the last half second of audio. It records what is said during the reconnect and sends the recording first, skipping quiet parts until it has caught up. The conversation itself lives in the T3 thread, so nothing is lost.
+- Other media is paused and resumed through Windows' media controls (`Windows.Media.Control`).
 - A finished sentence goes to T3 with `t3 thread send --wait --json`. The reply is spoken with `thread/realtime/appendSpeech`.
 - Words spoken while T3 works go through T3's MCP server (`t3_thread_send`, mode `auto`). The app signs in to that server with T3's MCP OAuth flow, because the `t3` command always queues.
 
