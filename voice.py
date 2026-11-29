@@ -676,8 +676,21 @@ user32.GetForegroundWindow.restype = wintypes.HWND
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 user32.GetDpiForWindow.argtypes = [wintypes.HWND]
 user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
+user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+user32.LoadImageW.restype = wintypes.HANDLE
+user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 gdi32 = ctypes.WinDLL("gdi32")
 gdi32.CreateRoundRectRgn.restype = wintypes.HANDLE
+
+
+def set_icon(window):
+    """Show T3 Voice's icon on the taskbar and in Alt+Tab instead of Python's."""
+    handle = window.native.Handle.ToInt64()
+    path = str(Path(__file__).with_name("icon.ico"))
+    for kind, metric in ((0, 49), (1, 11)):  # ICON_SMALL at SM_CXSMICON, ICON_BIG at SM_CXICON
+        size = user32.GetSystemMetrics(metric)
+        icon = user32.LoadImageW(None, path, 1, size, size, 0x10)  # IMAGE_ICON, LR_LOADFROMFILE
+        user32.SendMessageW(handle, 0x80, kind, icon)  # WM_SETICON
 
 
 class Focus:
@@ -747,6 +760,8 @@ class Api:
 
 
 def popup(inbox):
+    # Our own taskbar identity, so Windows groups the popup apart from Python and uses its icon.
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("T3Voice.Popup")
     loop = asyncio.new_event_loop()
     view = View(loop)
     calls = Calls(view, inbox.parent)
@@ -768,6 +783,7 @@ def popup(inbox):
         view.ready = True
         view.loop.call_soon_threadsafe(view.loaded.set)
         view.focus.set(False)
+        set_icon(window)
         view.push()
 
     view.focus = Focus(window)
