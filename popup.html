@@ -53,6 +53,7 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
 
 .pop[data-s=connecting] .orb{--c:var(--muted)} .pop[data-s=connecting] .bars i{animation-duration:1.8s;opacity:.6}
 .pop[data-s=thinking] .orb{--c:var(--warning)}
+.pop[data-s=sleeping] .orb{--c:var(--muted)} .pop[data-s=sleeping] .bars i{animation-duration:3s;opacity:.5}
 .pop[data-s=speaking] .bars i{animation-duration:.55s}
 .pop[data-s=muted] .orb,.pop[data-s=ended] .orb{--c:var(--muted)}
 .pop[data-s=muted] .bars i,.pop[data-s=ended] .bars i{animation:none;height:2px;opacity:.6}
@@ -69,6 +70,7 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
 .settings.open{display:grid;gap:8px}
 .row{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .row label{min-width:0}
+.beta{margin-left:6px;padding:1px 5px;border-radius:6px;font-size:10px;background:var(--control);color:var(--muted)}
 .step{display:flex;align-items:center;gap:6px;color:var(--text);font-variant-numeric:tabular-nums}
 .step button{width:22px;height:22px;border-radius:50%;border:1px solid var(--border);background:var(--control);color:var(--text);cursor:pointer;font:inherit;padding:0}
 .step button:hover{filter:brightness(1.15)}
@@ -114,7 +116,48 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
 const output = new Audio();
 output.autoplay = true;
 output.muted = true;
-let peer, audio, input, mic, channel, meter, lastSound = 0;
+let peer, audio, input, mic, relay, outgoing, incoming, channel, meter, lastSound = 0;
+// Sits between the microphone and the call. While the call sleeps it sends silence, keeps the last
+// half second, and reports speech; from then on it records, and once the call is back it sends the
+// recording, skipping quiet parts until it has caught up with the live microphone.
+const RELAY = `
+class Relay extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.mode = 'live';
+    this.queue = [];
+    this.floor = 0.01;
+    this.energy = 0;
+    this.loud = 0;
+    this.port.onmessage = ({data}) => {
+      if (data === 'sleep') { this.mode = 'sleep'; this.queue = []; this.loud = 0; }
+      else if (data === 'hold' && this.mode !== 'hold') this.mode = 'hold';
+      else if (data === 'flow') this.mode = 'flow';
+    };
+  }
+  process([input], [output]) {
+    const frame = Float32Array.from(input[0] || new Float32Array(128));
+    const level = Math.sqrt(frame.reduce((sum, value) => sum + value * value, 0) / frame.length);
+    const threshold = Math.max(0.015, this.floor * 4);
+    this.energy += (level - this.energy) * 0.05;
+    if (this.energy < threshold) this.floor += (Math.min(level, 0.05) - this.floor) * (level < this.floor ? 0.05 : 0.0005);
+    this.loud = this.energy > threshold ? this.loud + 1 : 0;
+    const out = output[0];
+    if (this.mode === 'live') return out.set(frame), true;
+    this.queue.push([frame, level < threshold]);
+    if (this.mode === 'sleep') {
+      while (this.queue.length > sampleRate / 256) this.queue.shift();
+      if (this.loud * 128 > sampleRate * 0.15) { this.mode = 'hold'; this.port.postMessage('speech'); }
+      return true;
+    }
+    if (this.mode === 'hold') return true;
+    for (let skips = 0; skips < 2 && this.queue.length > 1 && this.queue[0][1]; skips++) this.queue.shift();
+    out.set(this.queue.shift()[0]);
+    if (!this.queue.length) this.mode = 'live';
+    return true;
+  }
+}
+registerProcessor('relay', Relay);`;
 // The microphone is chosen by name: WebView2 gives devices new ids in every session.
 async function openMic(name) {
   const stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true}});
@@ -123,9 +166,21 @@ async function openMic(name) {
   stream.getTracks().forEach(track => track.stop());
   return navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, deviceId: {exact: match.id}}});
 }
-async function offer(muted, micName) {
+// The microphone stays open for the whole call; the connection to Codex comes and goes as the call sleeps.
+async function start(muted, micName) {
   audio = new AudioContext();
   await audio.resume();
+  input = await openMic(micName);
+  mic = input.getAudioTracks()[0];
+  mic.enabled = !muted;
+  await audio.audioWorklet.addModule(URL.createObjectURL(new Blob([RELAY], {type: 'text/javascript'})));
+  relay = new AudioWorkletNode(audio, 'relay', {outputChannelCount: [1]});
+  relay.port.onmessage = () => api().wake();
+  outgoing = audio.createMediaStreamDestination();
+  audio.createMediaStreamSource(input).connect(relay).connect(outgoing);
+  return mic.label;
+}
+async function connect() {
   peer = new RTCPeerConnection();
   peer.ontrack = ({track}) => {
     const stream = new MediaStream([track]);
@@ -133,22 +188,25 @@ async function offer(muted, micName) {
     const analyser = audio.createAnalyser();
     const silence = audio.createGain();
     silence.gain.value = 0;
-    audio.createMediaStreamSource(stream).connect(analyser).connect(silence).connect(audio.destination);
+    incoming = audio.createMediaStreamSource(stream);
+    incoming.connect(analyser).connect(silence).connect(audio.destination);
     const samples = new Float32Array(analyser.fftSize);
     meter = setInterval(() => {
       analyser.getFloatTimeDomainData(samples);
       if (samples.some(value => Math.abs(value) > 0.01)) lastSound = performance.now();
     }, 40);
   };
-  input = await openMic(micName);
-  mic = input.getAudioTracks()[0];
-  mic.enabled = !muted;
-  const outgoing = audio.createMediaStreamDestination();
-  audio.createMediaStreamSource(input).connect(outgoing);
   peer.addTrack(outgoing.stream.getAudioTracks()[0], outgoing.stream);
   channel = peer.createDataChannel('oai-events');
   await peer.setLocalDescription(await peer.createOffer());
   return peer.localDescription.sdp;
+}
+function rest() {
+  relay.port.postMessage('sleep');
+  clearInterval(meter);
+  incoming?.disconnect();
+  peer.close();
+  output.srcObject = null;
 }
 async function accept(sdp) {
   await peer.setRemoteDescription({type: 'answer', sdp});
@@ -185,7 +243,7 @@ function hangUp() {
 }
 
 const $ = id => document.getElementById(id), pop = $('pop'), api = () => window.pywebview.api;
-const LABEL = {connecting:'Connecting…', listening:'Listening', thinking:'Thinking…', speaking:'Answering', muted:'Muted', ended:'Hung up'};
+const LABEL = {connecting:'Connecting…', listening:'Listening', sleeping:'Sleeping', thinking:'Thinking…', speaking:'Answering', muted:'Muted', ended:'Hung up'};
 // The light and dark variants of T3 Code's built-in themes, copied from the T3 app.
 // The popup's background is the theme's sidebar colour.
 const THEMES = {
@@ -388,7 +446,7 @@ function tick() {
 }
 function update(next) {
   S = next;
-  const s = S.state === 'listening' && S.muted ? 'muted' : S.state;
+  const s = S.state !== 'listening' ? S.state : S.muted ? 'muted' : S.asleep ? 'sleeping' : 'listening';
   pop.dataset.s = s;
   pop.classList.remove('gone');
   $('title').textContent = S.title;
@@ -452,6 +510,10 @@ function renderSettings(force) {
     more.onclick = () => api().change_setting(name, value + step);
     panel.append(row(label, stepper));
   }
+  const sleep = row('Sleep when quiet', select([['off', 'Off'], ['on', 'On']], S.settings.sleep, v => api().change_setting('sleep', v)));
+  sleep.querySelector('label').insertAdjacentHTML('beforeend', '<span class="beta">Beta</span>');
+  sleep.title = 'After 15 quiet seconds, or when muted, the call closes its voice connection to save your limit. Speech wakes it.';
+  panel.append(sleep);
   const voices = [['', 'Default'], ...S.voices.map(v => [v, v[0].toUpperCase() + v.slice(1)])];
   panel.append(row('Voice', select(voices, S.settings.voice, v => api().change_setting('voice', v))));
   const mics = [['', S.device && !S.settings.mic ? `Windows default (${S.device})` : 'Windows default'], ...S.mics.map(m => [m.id, m.label])];
