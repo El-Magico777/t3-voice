@@ -112,6 +112,20 @@ async def t3(t3_cli, *args, speech=None, timeout=180):
     return json.loads(stdout)
 
 
+async def copy_sign_in_code(t3_cli):
+    """Create a one-time T3 sign-in code that allows every access mode, and put it on the clipboard."""
+    process = await asyncio.create_subprocess_exec(
+        t3_cli, "auth", "pairing", "create", "--scope", "orchestration:read", "--scope", "orchestration:operate",
+        "--scope", "settings:write", "--scope", "source-control:write", "--ttl", "10m", "--label", "T3 Voice", "--json",
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+    stdout, _ = await asyncio.wait_for(process.communicate(), 60)
+    if process.returncode:
+        raise RuntimeError("T3 could not create a sign-in code.")
+    code = json.loads(stdout)["credential"]
+    clip = await asyncio.create_subprocess_exec("clip.exe", stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+    await clip.communicate(code.encode("utf-16-le"))
+
+
 def link_t3(path):
     """Link T3 Voice to the local T3 server through its MCP OAuth sign-in; the user approves in the browser."""
     runtime = Path(os.environ.get("T3CODE_HOME", Path.home() / ".t3")) / "userdata" / "server-runtime.json"
@@ -420,7 +434,7 @@ class View:
         self.accounts = []
         self.limited = set()
         self.device = ""
-        self.settings = {name: default for name, (default, *_) in SETTINGS.items()} | {"voice": "", "mic": ""}
+        self.settings = {name: default for name, (default, *_) in SETTINGS.items()} | {"voice": "", "mic": "", "appearance": "system", "light": "t3", "dark": "t3"}
         self.voices = []
         self.mics = []
         self.muted = False
@@ -504,7 +518,7 @@ class Calls:
         if name in SETTINGS:
             _, step, lowest, highest = SETTINGS[name]
             value = min(highest, max(lowest, round(float(value) / step) * step))
-        elif name not in ("voice", "mic") or not isinstance(value, str):
+        elif name not in ("voice", "mic", "appearance", "light", "dark") or not isinstance(value, str):
             return
         view.settings[name] = value
         if save:
@@ -531,7 +545,8 @@ class Calls:
             view.title = info["thread"]["title"]
             link = self.selected.parent / "t3-link.json"
             if not link.exists() or json.loads(link.read_text(encoding="utf-8"))["expires"] < time() + 600:
-                view.set("connecting", "Approve T3 Voice in the browser.")
+                await copy_sign_in_code(request["cli"])
+                view.set("connecting", "Code copied: paste it in the browser.")
                 await asyncio.to_thread(link_t3, link)
             request = {**request, "link": link}
             first = view.account
@@ -650,8 +665,8 @@ class Calls:
             await asyncio.gather(*pending, return_exceptions=True)
 
 
-WIDTH = 330
-RADIUS = 20
+WIDTH = 240
+RADIUS = 12
 NOACTIVATE = 0x08000000
 user32 = ctypes.WinDLL("user32")
 user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -717,14 +732,14 @@ class Api:
     def focusable(self, allow):
         self._view.focus.set(allow)
 
-    def resize(self, height):
+    def resize(self, width, height):
         """Fit the window to the popup and clip it to its rounded corners."""
         window = self._view.window
-        window.resize(WIDTH, height)
+        window.resize(width, height)
         handle = window.native.Handle.ToInt64()
         scale = user32.GetDpiForWindow(handle) / 96
         corner = round(2 * RADIUS * scale)
-        shape = gdi32.CreateRoundRectRgn(0, 0, round(WIDTH * scale) + 1, round(height * scale) + 1, corner, corner)
+        shape = gdi32.CreateRoundRectRgn(0, 0, round(width * scale) + 1, round(height * scale) + 1, corner, corner)
         user32.SetWindowRgn(handle, shape, True)
 
     def close(self):

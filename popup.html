@@ -3,89 +3,96 @@
 <head>
 <meta charset="utf-8">
 <style>
-:root{--ok:#3ee0b0;--think:#ffc36b;--talk:#a99bff;--off:#7d8a90;--bad:#ff6b6b}
+/* Colours come from the chosen T3 theme; applyTheme() sets them on :root. */
 *{box-sizing:border-box}
-html,body{margin:0;background:#12171e;overflow:hidden;font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;user-select:none;cursor:default}
+html,body{margin:0;background:var(--canvas);overflow:hidden;font-family:"Inter Variable","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;user-select:none;cursor:default}
+svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 
-.pop{position:relative;width:100%;color:#eef3f6;border-radius:20px;overflow:hidden;
-  background:linear-gradient(180deg,#1b2129,#12171e);
-  border:1px solid #ffffff1c;box-shadow:inset 0 1px 0 #ffffff14;
+.pop{position:relative;width:100%;color:var(--text);border-radius:12px;overflow:hidden;background:var(--canvas);border:1px solid var(--border);
   transition:opacity .3s,transform .3s}
 .pop.gone{opacity:0;transform:translateY(-8px) scale(.97);pointer-events:none}
-.main{display:flex;align-items:center;gap:12px;padding:12px 12px 12px 14px}
-.orb{--c:var(--ok);position:relative;width:42px;height:42px;flex:none;border-radius:50%;display:grid;place-items:center;
-  background:radial-gradient(circle at 35% 30%,color-mix(in srgb,var(--c) 45%,#fff 0%) 0%,color-mix(in srgb,var(--c) 30%,#0000) 60%,#0000 72%);
-  box-shadow:0 0 22px -4px var(--c)}
-.orb:before{content:"";position:absolute;inset:-4px;border-radius:50%;border:1.5px solid var(--c);opacity:.35;animation:ring 2.4s ease-out infinite}
-@keyframes ring{0%{transform:scale(.9);opacity:.5}100%{transform:scale(1.25);opacity:0}}
-.bars{display:flex;gap:3px;align-items:center;height:18px}
-.bars i{width:3px;border-radius:3px;background:#fff;height:30%;animation:wave 1s ease-in-out infinite}
+.orb{--c:var(--accent);width:22px;height:22px;flex:none;display:grid;place-items:center;margin:0 2px}
+.bars{display:flex;gap:2px;align-items:center;height:14px}
+.bars i{width:2px;border-radius:2px;background:var(--c);height:30%;animation:wave 1s ease-in-out infinite}
 .bars i:nth-child(2){animation-delay:-.2s}.bars i:nth-child(3){animation-delay:-.45s}.bars i:nth-child(4){animation-delay:-.1s}.bars i:nth-child(5){animation-delay:-.6s}
 @keyframes wave{0%,100%{height:25%}50%{height:100%}}
-.text{min-width:0;flex:1}
-.title{font-weight:650;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.01em}
-.status{font-size:12px;color:#a8b3bb;margin-top:2px;display:flex;gap:6px;align-items:center;white-space:nowrap}
-.status #st{overflow:hidden;text-overflow:ellipsis}
-.status.note #st{color:var(--think)}
-.status .t{font-variant-numeric:tabular-nums;color:#6f7c85;flex:none}
-.btns{display:flex;gap:6px}
-.b{width:36px;height:36px;border-radius:50%;border:0;display:grid;place-items:center;cursor:pointer;color:#e9eef1;background:#ffffff12;transition:background .15s,transform .1s;padding:0}
-.b:hover{background:#ffffff22}.b:active{transform:scale(.94)}.b:disabled{opacity:.4;pointer-events:none}
-.b.on{background:#ffc36b2e;color:var(--think)}
-.b.end{background:#e5484d;color:#fff}.b.end:hover{background:#f2555a}
-.b.call{background:#2fbf8f;color:#fff;display:none}.b.call:hover{background:#38d29f}
-.x{position:absolute;top:7px;right:9px;width:18px;height:18px;border-radius:50%;border:0;background:transparent;color:#7d8a90;cursor:pointer;font-size:11px;line-height:18px;display:none;padding:0}
-.x:hover{background:#ffffff14;color:#e9eef1}
-.pop[data-s=ended] .x{display:block}.pop[data-s=ended] .main{padding-right:34px}
-.pop[data-s=ended] .orb{--c:var(--off)}.pop[data-s=ended] .orb:before{animation:none;opacity:0}.pop[data-s=ended] .bars i{animation:none;height:3px;opacity:.4}
-.pop[data-s=ended] .end,.pop[data-s=ended] #mute{display:none}.pop[data-s=ended] .call{display:grid}
-.b svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.settings{display:none;padding:10px 12px 12px 14px;border-top:1px solid #ffffff10;font-size:12px;color:#9aa6ae}
+.top{display:flex;align-items:center;gap:6px;padding:10px 8px 0 12px}
+.title{flex:1;min-width:0;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.clock{display:none;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.controls{display:flex;align-items:center;gap:6px;padding:8px 10px 10px 12px}
+.state{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;color:var(--muted);white-space:nowrap}
+.state #st{overflow:hidden;text-overflow:ellipsis}
+.state.note #st{color:var(--warning)}
+.state .t{font-variant-numeric:tabular-nums;flex:none}
+
+/* Hierarchy: the gear is small and quiet, mute is a normal control, hang-up and call-back stand out. */
+.b{width:30px;height:30px;border-radius:50%;border:0;display:grid;place-items:center;cursor:pointer;padding:0;color:var(--text);background:var(--control);transition:filter .15s,transform .1s}
+.b:hover{filter:brightness(1.15)}.b:active{transform:scale(.94)}.b:disabled{opacity:.4;pointer-events:none}
+.b svg{width:16px;height:16px}
+.b.on{color:var(--warning)}
+.b.end{background:var(--error);color:#fff}
+.b.call{background:var(--accent);color:var(--on-accent);display:none;flex:1;width:auto;height:30px;border-radius:999px;gap:7px;justify-content:center;align-items:center;font-family:inherit;font-size:12px;font-weight:600}
+.b.call svg{width:14px;height:14px}
+.gear{width:24px;height:24px;background:transparent;color:var(--muted)}
+.gear svg{width:15px;height:15px}
+.gear:hover,.gear.on{background:var(--control);color:var(--text);filter:none}
+.x{width:20px;height:20px;background:transparent;color:var(--muted);font-size:11px;display:none}
+.x:hover{background:var(--control);color:var(--text);filter:none}
+
+.pop[data-s=connecting] .orb{--c:var(--muted)} .pop[data-s=connecting] .bars i{animation-duration:1.8s;opacity:.6}
+.pop[data-s=thinking] .orb{--c:var(--warning)}
+.pop[data-s=speaking] .bars i{animation-duration:.55s}
+.pop[data-s=muted] .orb,.pop[data-s=ended] .orb{--c:var(--muted)}
+.pop[data-s=muted] .bars i,.pop[data-s=ended] .bars i{animation:none;height:2px;opacity:.6}
+/* Hung up: the call time moves next to the title and the bottom row becomes one call-back button.
+   A note (an error or a limit) keeps its place and the button shrinks beside it. */
+.pop[data-s=ended] .x{display:grid}.pop[data-s=ended] .clock{display:inline}
+.pop[data-s=ended] .end,.pop[data-s=ended] #mute,.pop[data-s=ended] .state{display:none}
+.pop[data-s=ended] .call{display:flex}
+.pop[data-s=ended] .state.note{display:flex;justify-content:flex-start}
+.pop[data-s=ended] .state.note .orb,.pop[data-s=ended] .state.note .t{display:none}
+.pop[data-s=ended] .state.note ~ .call{flex:none;padding:0 12px}
+
+.settings{display:none;padding:10px 12px 12px;border-top:1px solid var(--border);font-size:12px;color:var(--muted)}
 .settings.open{display:grid;gap:8px}
 .row{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .row label{min-width:0}
-.step{display:flex;align-items:center;gap:6px;color:#dfe6ea;font-variant-numeric:tabular-nums}
-.step button{width:24px;height:24px;border-radius:50%;border:0;background:#ffffff12;color:#e9eef1;cursor:pointer;font:inherit;padding:0}
-.step button:hover{background:#ffffff22}
+.step{display:flex;align-items:center;gap:6px;color:var(--text);font-variant-numeric:tabular-nums}
+.step button{width:22px;height:22px;border-radius:50%;border:1px solid var(--border);background:var(--control);color:var(--text);cursor:pointer;font:inherit;padding:0}
+.step button:hover{filter:brightness(1.15)}
+.step button:disabled{opacity:.4;pointer-events:none}
 .step span{min-width:48px;text-align:center}
-.settings select{width:150px;padding:4px 6px;border-radius:8px;border:1px solid #ffffff1c;background:#1d242c;color:#dfe6ea;font:inherit}
-.settings .hint{font-size:11px;color:#6f7c85}
-.gear{background:transparent;color:#9aa6ae}
-.settings .add,.settings input{all:unset;box-sizing:border-box;padding:6px 8px;border-radius:8px;color:#dfe6ea;cursor:pointer}
-.settings .add:hover{background:#ffffff12}
+.pick{all:unset;box-sizing:border-box;width:150px;padding:5px 8px;border-radius:8px;border:1px solid var(--input);background:var(--raised);color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:6px;cursor:pointer}
+.pick span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick svg{width:12px;height:12px;flex:none;color:var(--muted)}
+.field{position:relative}
+.choices{position:absolute;right:0;top:calc(100% + 4px);z-index:2;width:150px;display:grid;gap:2px;padding:4px;border:1px solid var(--border);border-radius:8px;background:var(--raised);max-height:180px;overflow:auto;box-shadow:0 8px 20px -6px #0008}
+.choices.up{top:auto;bottom:calc(100% + 4px)}
+.choices button{all:unset;box-sizing:border-box;padding:5px 8px;border-radius:6px;color:var(--text);cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.choices button:hover{background:var(--control)}
+.choices button.on{color:var(--accent)}
 .settings .actions{display:flex;justify-content:space-between}
-.settings .remove{color:#9aa6ae}
-.settings .remove.confirm{color:var(--bad)}
-.settings input{cursor:text;background:#ffffff12;user-select:text}
-.gear:hover,.gear.on{background:#ffffff14;color:#e9eef1}
-.gear svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-
-.pop[data-s=connecting] .orb{--c:var(--off)} .pop[data-s=connecting] .bars i{animation-duration:1.8s;opacity:.5}
-.pop[data-s=listening] .orb{--c:var(--ok)}
-.pop[data-s=thinking] .orb{--c:var(--think)} .pop[data-s=thinking] .bars i{animation:dot 1.2s ease-in-out infinite;height:4px;width:4px}
-.pop[data-s=thinking] .bars i:nth-child(n+4){display:none}
-.pop[data-s=thinking] .bars i:nth-child(2){animation-delay:.15s}.pop[data-s=thinking] .bars i:nth-child(3){animation-delay:.3s}
-@keyframes dot{0%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-4px)}}
-.pop[data-s=speaking] .orb{--c:var(--talk)} .pop[data-s=speaking] .bars i{animation-duration:.55s}
-.pop[data-s=muted] .orb{--c:var(--off)} .pop[data-s=muted] .orb:before{animation:none;opacity:.15}
-.pop[data-s=muted] .bars i{animation:none;height:3px;opacity:.5}
+.settings .add,.settings input{all:unset;box-sizing:border-box;padding:5px 8px;border-radius:8px;color:var(--accent);cursor:pointer}
+.settings .add:hover{background:var(--control)}
+.settings .remove{color:var(--muted)}
+.settings .remove.confirm{color:var(--error)}
+.settings input{cursor:text;background:var(--raised);color:var(--text);user-select:text}
+.settings .hint{font-size:11px;opacity:.8}
 </style>
 </head>
 <body>
 <div class="pop" id="pop" data-s="connecting" role="group" aria-label="T3 Voice">
-  <button class="x" id="close" aria-label="Close window" title="Close">✕</button>
-  <div class="main">
-    <div class="orb"><div class="bars"><i></i><i></i><i></i><i></i><i></i></div></div>
-    <div class="text">
-      <div class="title" id="title">T3 Voice</div>
-      <div class="status" id="status"><span id="st">Connecting…</span><span class="t" id="tm"></span></div>
-    </div>
-    <div class="btns">
-      <button class="b gear" id="gear" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
-      <button class="b" id="mute" aria-label="Mute microphone" title="Mute"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path id="slash" d="M4 4l16 16" visibility="hidden"/></svg></button>
-      <button class="b call" id="call" aria-label="Call back" title="Call back"><svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2" fill="currentColor" stroke="none"/></svg></button>
-      <button class="b end" id="hang" aria-label="Hang up" title="Hang up"><svg viewBox="0 0 24 24"><path d="M3 14q9-8 18 0l-1.5 3.5-4.5-1.2v-2.6q-3-1-6 0v2.6L4.5 17.5z" fill="currentColor" stroke="none"/></svg></button>
-    </div>
+  <div class="top">
+    <span class="title" id="title">T3 Voice</span>
+    <span class="clock" id="clock"></span>
+    <button class="b gear" id="gear" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></button>
+    <button class="b x" id="close" aria-label="Close window" title="Close">✕</button>
+  </div>
+  <div class="controls">
+    <span class="state" id="status"><span class="orb"><span class="bars"><i></i><i></i><i></i><i></i><i></i></span></span><span id="st">Connecting…</span><span class="t" id="tm"></span></span>
+    <button class="b" id="mute" aria-label="Mute microphone" title="Mute"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path id="slash" d="M4 4l16 16" visibility="hidden"/></svg></button>
+    <button class="b end" id="hang" aria-label="Hang up" title="Hang up"><svg viewBox="0 0 24 24"><path d="M3 14q9-8 18 0l-1.5 3.5-4.5-1.2v-2.6q-3-1-6 0v2.6L4.5 17.5z" fill="currentColor" stroke="none"/></svg></button>
+    <button class="b call" id="call" aria-label="Call back" title="Call back"><svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2" fill="currentColor" stroke="none"/></svg><span>Call back</span></button>
   </div>
   <div class="settings" id="settings"></div>
 </div>
@@ -165,15 +172,206 @@ function hangUp() {
 }
 
 const $ = id => document.getElementById(id), pop = $('pop'), api = () => window.pywebview.api;
-const LABEL = {connecting:'Connecting…', listening:'Listening', thinking:'T3 is thinking…', speaking:'T3 is answering', muted:'Muted', ended:'Hung up'};
+const LABEL = {connecting:'Connecting…', listening:'Listening', thinking:'Thinking…', speaking:'Answering', muted:'Muted', ended:'Hung up'};
+// The light and dark variants of T3 Code's built-in themes, copied from the T3 app.
+// The popup's background is the theme's sidebar colour.
+const THEMES = {
+ "t3": {
+  "label": "T3 Code",
+  "light": {
+   "canvas": "#fafafa",
+   "raised": "#ffffff",
+   "text": "#18181b",
+   "muted": "#71717a",
+   "border": "#e4e4e7",
+   "input": "#d4d4d8",
+   "accent": "oklch(48.8% .217 264)",
+   "on-accent": "#fff",
+   "control": "#f4f4f5",
+   "error": "#dc2626",
+   "warning": "#d97706"
+  },
+  "dark": {
+   "canvas": "#111111",
+   "raised": "#171717",
+   "text": "#f5f5f5",
+   "muted": "#a3a3a3",
+   "border": "#ffffff1f",
+   "input": "#ffffff2e",
+   "accent": "oklch(57.1% .21 264)",
+   "on-accent": "#fff",
+   "control": "#ffffff14",
+   "error": "#dc2626",
+   "warning": "#f59e0b"
+  }
+ },
+ "t3-chat": {
+  "label": "T3 Chat",
+  "light": {
+   "canvas": "oklch(0.928886 0.031178 322.592)",
+   "raised": "oklch(0.988235 0.005049 325.615)",
+   "text": "oklch(0.325698 0.116116 325.037)",
+   "muted": "oklch(0.494754 0.190937 354.544)",
+   "border": "oklch(0.923531 0.021247 328.096)",
+   "input": "oklch(0.851713 0.055822 336.6)",
+   "accent": "oklch(0.591646 0.217985 0.584)",
+   "on-accent": "oklch(1 0 0)",
+   "control": "oklch(0.939552 0.024286 321.664)",
+   "error": "oklch(0.627117 0.248974 7.734)",
+   "warning": "oklch(0.76859 0.164659 70.08)"
+  },
+  "dark": {
+   "canvas": "oklch(0.185778 0.019368 322.159)",
+   "raised": "oklch(0.279864 0.021572 309.532)",
+   "text": "oklch(0.980735 0.004092 301.426)",
+   "muted": "oklch(0.880303 0.03077 342.696)",
+   "border": "oklch(0.266943 0.015262 302.425)",
+   "input": "oklch(0.266817 0.02897 344.461)",
+   "accent": "oklch(0.460685 0.185347 4.099)",
+   "on-accent": "oklch(0.901233 0.057189 343.694)",
+   "control": "oklch(0.313674 0.030572 310.061)",
+   "error": "oklch(0.458704 0.169677 3.815)",
+   "warning": "oklch(0.76859 0.164659 70.08)"
+  }
+ },
+ "grove": {
+  "label": "Grove",
+  "light": {
+   "canvas": "oklch(0.936464 0.014601 163.554)",
+   "raised": "oklch(0.949276 0.004496 159.002)",
+   "text": "oklch(0.222003 0.03479 328.979)",
+   "muted": "oklch(0.540472 0.014944 326.176)",
+   "border": "oklch(0.864831 0.01312 167.255)",
+   "input": "oklch(0.829746 0.016084 168.234)",
+   "accent": "oklch(0.523295 0.112292 158.089)",
+   "on-accent": "oklch(0.990339 0.008411 325.64)",
+   "control": "oklch(0.936464 0.014601 163.554)",
+   "error": "oklch(0.637823 0.237287 25.436)",
+   "warning": "oklch(0.772406 0.172798 65.367)"
+  },
+  "dark": {
+   "canvas": "oklch(0.309925 0.032827 160.944)",
+   "raised": "oklch(0.363192 0.016572 165.32)",
+   "text": "oklch(0.990339 0.008411 325.64)",
+   "muted": "oklch(0.666747 0.004239 187.292)",
+   "border": "oklch(0.457475 0.044046 160.971)",
+   "input": "oklch(0.519849 0.049896 160.863)",
+   "accent": "oklch(0.796228 0.133058 157.319)",
+   "on-accent": "oklch(0.222003 0.03479 328.979)",
+   "control": "oklch(0.380487 0.048313 159.608)",
+   "error": "oklch(0.655108 0.221148 23.473)",
+   "warning": "oklch(0.772406 0.172798 65.367)"
+  }
+ },
+ "ocean": {
+  "label": "Ocean",
+  "light": {
+   "canvas": "oklch(0.939254 0.01193 241.729)",
+   "raised": "oklch(0.951058 0.002962 258.339)",
+   "text": "oklch(0.222003 0.03479 328.979)",
+   "muted": "oklch(0.541555 0.017468 323.531)",
+   "border": "oklch(0.867646 0.013482 252.362)",
+   "input": "oklch(0.832939 0.017389 252.598)",
+   "accent": "oklch(0.536684 0.120219 247.01)",
+   "on-accent": "oklch(0.990339 0.008411 325.64)",
+   "control": "oklch(0.939254 0.01193 241.729)",
+   "error": "oklch(0.637823 0.237287 25.436)",
+   "warning": "oklch(0.772406 0.172798 65.367)"
+  },
+  "dark": {
+   "canvas": "oklch(0.290387 0.032043 247.274)",
+   "raised": "oklch(0.348439 0.019942 253.696)",
+   "text": "oklch(0.990339 0.008411 325.64)",
+   "muted": "oklch(0.652227 0.01149 273.31)",
+   "border": "oklch(0.438653 0.039496 245.44)",
+   "input": "oklch(0.500905 0.043574 244.781)",
+   "accent": "oklch(0.758933 0.105833 241.548)",
+   "on-accent": "oklch(0.222003 0.03479 328.979)",
+   "control": "oklch(0.358725 0.043145 244.911)",
+   "error": "oklch(0.655108 0.221148 23.473)",
+   "warning": "oklch(0.772406 0.172798 65.367)"
+  }
+ },
+ "ember": {
+  "label": "Ember",
+  "light": {
+   "canvas": "oklch(0.942267 0.01151 50.785)",
+   "raised": "oklch(0.953321 0.002701 42.266)",
+   "text": "oklch(0.222003 0.03479 328.979)",
+   "muted": "oklch(0.543023 0.017316 331.964)",
+   "border": "oklch(0.870631 0.013204 39.431)",
+   "input": "oklch(0.836213 0.017153 38.661)",
+   "accent": "oklch(0.552831 0.129438 44.656)",
+   "on-accent": "oklch(0.990339 0.008411 325.64)",
+   "control": "oklch(0.942267 0.01151 50.785)",
+   "error": "oklch(0.637823 0.237287 25.436)",
+   "warning": "oklch(0.772406 0.172798 65.367)"
+  },
+  "dark": {
+   "canvas": "oklch(0.293349 0.029554 46.882)",
+   "raised": "oklch(0.351262 0.01565 37.592)",
+   "text": "oklch(0.990339 0.008411 325.64)",
+   "muted": "oklch(0.654017 0.009505 13.287)",
+   "border": "oklch(0.44099 0.040202 48.807)",
+   "input": "oklch(0.503003 0.045721 49.44)",
+   "accent": "oklch(0.762174 0.124117 52.082)",
+   "on-accent": "oklch(0.222003 0.03479 328.979)",
+   "control": "oklch(0.361499 0.044052 49.515)",
+   "error": "oklch(0.655108 0.221148 23.473)",
+   "warning": "oklch(0.772406 0.172798 65.367)"
+  }
+ },
+ "iris": {
+  "label": "Iris",
+  "light": {
+   "canvas": "oklch(0.941387 0.014687 300.474)",
+   "raised": "oklch(0.953326 0.004536 307.676)",
+   "text": "oklch(0.222003 0.03479 328.979)",
+   "muted": "oklch(0.543042 0.018894 325.652)",
+   "border": "oklch(0.869608 0.018226 303.859)",
+   "input": "oklch(0.834773 0.023405 303.676)",
+   "accent": "oklch(0.525348 0.15373 294.176)",
+   "on-accent": "oklch(0.990339 0.008411 325.64)",
+   "control": "oklch(0.941387 0.014687 300.474)",
+   "error": "oklch(0.637823 0.237287 25.436)",
+   "warning": "oklch(0.772406 0.172798 65.367)"
+  },
+  "dark": {
+   "canvas": "oklch(0.266743 0.044689 294.138)",
+   "raised": "oklch(0.335291 0.026008 296.394)",
+   "text": "oklch(0.990339 0.008411 325.64)",
+   "muted": "oklch(0.640465 0.016197 304.171)",
+   "border": "oklch(0.40874 0.058536 295.893)",
+   "input": "oklch(0.46756 0.065775 296.265)",
+   "accent": "oklch(0.671712 0.169136 293.929)",
+   "on-accent": "oklch(0.222003 0.03479 328.979)",
+   "control": "oklch(0.325405 0.063614 294.23)",
+   "error": "oklch(0.655108 0.221148 23.473)",
+   "warning": "oklch(0.772406 0.172798 65.367)"
+  }
+ }
+};
+const darkMode = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  const settings = S.settings || {appearance: 'system', light: 't3', dark: 't3'};
+  const mode = settings.appearance === 'system' ? (darkMode.matches ? 'dark' : 'light') : settings.appearance;
+  const theme = THEMES[settings[mode]] || THEMES.t3;
+  for (const [key, value] of Object.entries(theme[mode])) document.documentElement.style.setProperty('--' + key, value);
+}
+darkMode.onchange = applyTheme;
 const SETTING_LABELS = {quiet: ['Send after silence', 's'], idle: ['Hang up after quiet', 'min'], wait: ['Wait for T3', 'min']};
 let S = {}, shown = '', adding = false;
+applyTheme();
 
 const pad = n => String(n).padStart(2, '0');
-function duration() {
+function clock() {
   if (!S.t0) return '';
   const s = Math.max(0, Math.floor(((S.t1 || Date.now()) - S.t0) / 1000));
-  return '· ' + pad(Math.floor(s / 60)) + ':' + pad(s % 60);
+  return pad(Math.floor(s / 60)) + ':' + pad(s % 60);
+}
+function tick() {
+  $('tm').textContent = clock() && '· ' + clock();
+  $('clock').textContent = clock();
 }
 function update(next) {
   S = next;
@@ -181,12 +379,14 @@ function update(next) {
   pop.dataset.s = s;
   pop.classList.remove('gone');
   $('title').textContent = S.title;
+  $('title').title = S.title;
   $('st').textContent = S.note || LABEL[s];
   $('status').classList.toggle('note', !!S.note);
-  $('tm').textContent = duration();
+  tick();
   $('mute').classList.toggle('on', s === 'muted');
   $('mute').disabled = s === 'connecting';
   $('slash').setAttribute('visibility', s === 'muted' ? 'visible' : 'hidden');
+  applyTheme();
   if ($('settings').classList.contains('open')) renderSettings();
 }
 // Re-render only when the panel's content changed, so an open dropdown or a typed name survives state updates.
@@ -220,6 +420,10 @@ function renderSettings(force) {
     actions.append(remove);
   }
   panel.append(account, actions);
+  const themes = Object.entries(THEMES).map(([id, theme]) => [id, theme.label]);
+  panel.append(row('Appearance', select([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], S.settings.appearance, a => api().change_setting('appearance', a))));
+  panel.append(row('Light theme', select(themes, S.settings.light, t => api().change_setting('light', t))));
+  panel.append(row('Dark theme', select(themes, S.settings.dark, t => api().change_setting('dark', t))));
   for (const [name, [label, unit]] of Object.entries(SETTING_LABELS)) {
     const [, step, lowest, highest] = S.ranges[name];
     const value = S.settings[name];
@@ -251,11 +455,38 @@ function row(label, control) {
   element.append(text, control);
   return element;
 }
+// A dropdown inside the popup. A native <select> opens its own window, which a window
+// that never takes focus closes again at once.
 function select(options, current, change) {
-  const element = document.createElement('select');
-  for (const [value, text] of options) element.add(new Option(text, value, false, value === current));
-  element.onchange = () => change(element.value);
-  return element;
+  const button = document.createElement('button');
+  button.className = 'pick';
+  const label = document.createElement('span');
+  label.textContent = (options.find(([value]) => value === current) || options[0])[1];
+  button.append(label);
+  button.insertAdjacentHTML('beforeend', '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>');
+  const field = document.createElement('div');
+  field.className = 'field';
+  field.append(button);
+  button.onclick = () => {
+    const open = $('settings').querySelector('.choices');
+    open?.remove();
+    if (open?.owner === button) return;
+    const list = document.createElement('div');
+    list.className = 'choices';
+    list.owner = button;
+    for (const [value, text] of options) {
+      const choice = document.createElement('button');
+      choice.textContent = text;
+      choice.dataset.value = value;
+      choice.classList.toggle('on', value === current);
+      choice.onclick = () => { list.remove(); if (value !== current) change(value); };
+      list.append(choice);
+    }
+    field.append(list);
+    // Open upwards when the list would run past the bottom of the popup.
+    if (list.getBoundingClientRect().bottom > document.body.getBoundingClientRect().bottom) list.classList.add('up');
+  };
+  return field;
 }
 function addInput(button) {
   adding = true;
@@ -280,10 +511,12 @@ $('gear').onclick = () => {
   const open = $('settings').classList.toggle('open');
   $('gear').classList.toggle('on', open);
   if (open) renderSettings(true);
+  fit();
 };
-setInterval(() => { $('tm').textContent = duration(); }, 500);
-window.addEventListener('pywebviewready', () =>
-  new ResizeObserver(() => api().resize(document.body.offsetHeight)).observe(document.body));
+setInterval(tick, 500);
+// Compact while calling; wider with the settings open, so their labels stay on one line.
+const fit = () => api().resize($('settings').classList.contains('open') ? 300 : 240, document.body.offsetHeight);
+window.addEventListener('pywebviewready', () => new ResizeObserver(fit).observe(document.body));
 </script>
 </body>
 </html>

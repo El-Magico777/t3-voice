@@ -8,37 +8,34 @@ The voice model has no tools and does no work itself. It listens and hands your 
 
 ## Requirements
 
-- Windows with the Microsoft Edge WebView2 runtime (included in Windows 11)
+- Windows 10 or 11 with the Microsoft Edge WebView2 runtime (included in Windows 11)
 - T3 Code, running, with its `t3` command installed
 - The Codex CLI (`codex` on `PATH`) and a ChatGPT plan that includes Codex
-- [uv](https://docs.astral.sh/uv/)
+- [uv](https://docs.astral.sh/uv/). It installs the right Python version for you.
 
-## Setup
+## Install
 
 ```powershell
-uv sync
+git clone https://github.com/El-Magico777/t3-voice.git
+cd t3-voice
+powershell -ExecutionPolicy Bypass -File install.ps1
 ```
+
+`install.ps1` is short: it runs `uv sync` and copies the `/voice` skill, with this folder's path filled in, into Codex and Claude Code when they are installed. Run it again if you move the folder.
+
+**Or install by hand:** run `uv sync`, then copy `skills/voice/SKILL.md` to `%USERPROFILE%\.codex\skills\voice\SKILL.md` (Codex) or `%USERPROFILE%\.claude\skills\voice\SKILL.md` (Claude Code), and replace `<T3 Voice folder>` in the copy with the full path of this folder.
 
 ## Start a call
 
-In a T3 thread, run:
+In a T3 thread, type `/voice`. The popup opens and calls that thread. `/voice` again in the same thread shows the existing call; `/voice` in another thread switches the call to that thread.
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<path to T3 Voice>\start.ps1"
-```
-
-`start.ps1` reads the thread from `T3CODE_THREAD_ID`, which T3 sets for its agents. You can also pass `-ThreadId <id>`. The `/voice` skill in `skills/voice/SKILL.md` makes this a one-word action. Install it for your agent, and replace `<T3 Voice folder>` with the folder of this repository. Running it again in the same thread shows the existing call. Running it in another thread switches the call to that thread.
+Without the skill, run `start.ps1 -ThreadId <thread id>` from this folder.
 
 ### First call
 
-1. **Add a Codex account.** Open the settings with the gear button and choose **＋ Add account**. Enter a name, then sign in to ChatGPT in the browser. You can add several accounts. When one reaches its usage limit, the popup switches to the next one.
-2. **Link T3.** The first call opens T3's sign-in page for **T3 Voice**. It asks for a sign-in code. Create one on this machine:
-
-   ```powershell
-   t3 auth pairing create --scope orchestration:read --scope orchestration:operate --scope settings:write --scope source-control:write --ttl 10m --label "T3 Voice"
-   ```
-
-   Paste the code and choose the same access mode that your threads use. Full access needs all four scopes above. Read only cannot send anything. The link stays valid for 30 days. After that, the next call asks again.
+1. **Approve T3 Voice in T3.** The first call opens T3's sign-in page and puts a sign-in code on your clipboard. Paste the code, choose the same access mode that your threads use, and approve. You can also create a code yourself in T3, under Settings → Sharing & access. Read only cannot send anything. The approval lasts 30 days; after that, the next call asks again.
+2. **Add a Codex account.** Open the settings with the gear button, choose **＋ Add account**, enter a name, and sign in to ChatGPT in the browser. You can add several accounts. When one reaches its usage limit, the popup switches to the next one.
+3. Choose **Call back** to start the call.
 
 ## The popup
 
@@ -46,12 +43,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<path to T3 Voice>\star
 | --- | --- |
 | Connecting… | Starting the Codex voice session |
 | Listening | Listening. The call duration is shown. |
-| T3 is thinking… | Your request went to the T3 thread, and the app waits for its answer |
-| T3 is answering | Reading the answer aloud |
+| Thinking… | Your request went to the T3 thread, and the app waits for its answer |
+| Answering | Reading the answer aloud |
 | Muted | Microphone muted |
-| Hung up | Call ended. The green button calls the same thread back with the same account. |
+| Hung up | Call ended. The call time moves next to the title, and **Call back** calls the same thread back with the same account. |
 
-The popup stays on top and never takes keyboard focus. You can drag it, and it reopens where you left it. **✕** closes the app, and it appears only after you hang up.
+The popup stays on top and never takes keyboard focus. You can drag it, and it reopens where you left it. After you hang up, **✕** next to the title closes the app.
 
 ## Settings
 
@@ -64,10 +61,14 @@ The gear button opens the settings. At the top you choose, add or remove the Cod
 | Wait for T3 | 3 min | 1–60 min |
 | Voice | Codex default | The voices Codex offers |
 | Microphone | Windows default | Each input device |
+| Appearance | System | System, Light or Dark |
+| Light theme, Dark theme | T3 Code | T3 Code's built-in themes: T3 Code, T3 Chat, Grove, Ocean, Ember, Iris |
 
-Timings apply at once. Voice and microphone apply from the next call.
+Timings and themes apply at once. Voice and microphone apply from the next call. The themes copy the colours of T3 Code's built-in themes; T3 Voice cannot read the theme you picked in T3, so choose the same one here.
 
 ## How a call behaves
+
+> **Mind the microphone.** Everything the microphone hears goes to your T3 agent as a message, including other people in the room or a video playing nearby. Mute or hang up when you are not talking to T3.
 
 - **End of a sentence.** Codex hands a sentence over when its voice model judges it complete. Short fragments can wait for a long time, so the app also sends what you said after a few seconds without new words (**Send after silence**).
 - **Talking while T3 works.** The app sends your words to the running turn at once, in `auto` mode, as if you pressed Enter in T3. They steer the running turn, or start a new turn if the thread is idle.
