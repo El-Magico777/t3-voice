@@ -2,7 +2,7 @@
 
 > **Unofficial.** T3 Voice is a community project. It is not made, endorsed or supported by the T3 Code team.
 
-<p align="center"><img src="images/listening.png" width="300" alt="T3 Voice popup during a call"></p>
+<p align="center"><img src="images/listening-dark.png" width="300" alt="T3 Voice during a call, dark"> &nbsp; <img src="images/listening-light.png" width="300" alt="T3 Voice during a call, light"></p>
 
 Talk to your T3 Code agent. Type `/voice` in a thread, and a small popup calls that thread. Say what you want, and the agent's answer is read back to you. Everything you say lands in the T3 chat as an ordinary message, so the thread keeps the whole conversation.
 
@@ -31,7 +31,7 @@ That's it. From now on, `/voice` starts talking straight away.
 
 <table>
 <tr>
-<td align="center"><img src="images/listening.png" width="240" alt="Listening"><br><b>Listening</b><br>Talk. A short pause sends what you said.</td>
+<td align="center"><img src="images/listening-dark.png" width="240" alt="Listening"><br><b>Listening</b><br>Talk. A short pause sends what you said.</td>
 <td align="center"><img src="images/thinking.png" width="240" alt="Thinking"><br><b>Thinking</b><br>Your agent works. You can keep talking to steer it.</td>
 <td align="center"><img src="images/hung-up.png" width="240" alt="Hung up"><br><b>Hung up</b><br>Call back the same thread, or close with ✕.</td>
 </tr>
