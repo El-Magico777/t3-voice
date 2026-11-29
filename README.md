@@ -42,6 +42,7 @@ That's it. From now on, `/voice` starts talking straight away.
 - **Mute** with the microphone button. **Hang up** with the red button. Work your agent already started carries on.
 - **Interrupt** an answer that is being read by simply talking.
 - **Switch threads** by clicking the title and picking one of your open threads, or with `/voice` in another thread. You can also ask your agent to move the call; it confirms the thread first. After a switch, T3 Voice says which thread you are talking to.
+- Videos and music that play on the PC pause during a call and resume when it ends.
 - The popup stays on top, never steals keyboard focus, and reopens where you dragged it.
 - After two quiet minutes (a setting) the popup says it will hang up, and does.
 

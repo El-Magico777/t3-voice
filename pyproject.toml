@@ -4,4 +4,6 @@ version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
     "pywebview>=6.2.1",
+    "winrt-runtime>=4.2.1",
+    "winrt-windows-media-control>=4!10.0.28000.2957",
 ]
