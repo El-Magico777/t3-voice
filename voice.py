@@ -2,7 +2,7 @@
 import argparse
 import asyncio
 import base64
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 import ctypes
 from ctypes import wintypes
 import hashlib
@@ -25,6 +25,9 @@ import urllib.request
 import webbrowser
 
 import webview
+from winrt.windows.media.control import (
+    GlobalSystemMediaTransportControlsSessionManager as MediaSessions,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus as Playback)
 
 
 class CodexLimit(RuntimeError):
@@ -424,6 +427,34 @@ async def conversation(codex, voice, request, view):
         await asyncio.gather(listener, mic_task, return_exceptions=True)
 
 
+async def pause_media(view):
+    """Pause what plays on the PC, such as a video or music, while a call is live, and resume it afterwards."""
+    paused = []
+
+    async def resume():
+        for session in paused:
+            # The user may have resumed or closed it during the call.
+            with suppress(OSError):
+                if session.get_playback_info().playback_status == Playback.PAUSED:
+                    await session.try_play_async()
+        paused.clear()
+
+    try:
+        while True:
+            await view.live_changed.wait()
+            view.live_changed.clear()
+            if view.live:
+                sessions = (await MediaSessions.request_async()).get_sessions()
+                paused.extend(session for session in sessions
+                              if session.get_playback_info().playback_status == Playback.PLAYING)
+                for session in paused:
+                    await session.try_pause_async()
+            else:
+                await resume()
+    finally:
+        await resume()
+
+
 def is_link(path):
     return bool(path.lstat().st_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT)
 
@@ -461,8 +492,10 @@ class View:
         self.thread = ""
         self.threads = None
         self.muted = False
+        self.live = False
         self.t0 = self.t1 = None
         self.mute_changed = asyncio.Event()
+        self.live_changed = asyncio.Event()
         self.closed = asyncio.Event()
         self.loaded = asyncio.Event()
 
@@ -475,6 +508,11 @@ class View:
             self.limited.discard(self.account)
         elif state == "ended" and self.state != "ended" and self.t0:
             self.t1 = now
+        # A call stays live while it reconnects, for example after a thread switch.
+        live = state != "ended" and (state != "connecting" or self.live)
+        if live != self.live:
+            self.live = live
+            self.live_changed.set()
         self.state, self.note = state, note
         self.push()
 
@@ -689,6 +727,7 @@ class Calls:
     async def watch(self, inbox):
         self.inbox = inbox
         """Follow /voice launches until the popup closes."""
+        media = asyncio.create_task(pause_media(self.view))
         try:
             while not self.view.closed.is_set():
                 try:
@@ -703,7 +742,7 @@ class Calls:
                         await self.call_back(announce=moved)
                 await asyncio.sleep(.1)
         finally:
-            pending = [task for task in (self.active, self.signing_in) if task]
+            pending = [task for task in (self.active, self.signing_in, media) if task]
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
