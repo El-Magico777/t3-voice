@@ -365,6 +365,8 @@ async def conversation(codex, voice, request, view):
     async def speak(text):
         nonlocal speaking
         view.set("speaking")
+        # A muted reply of the voice model may still be playing; unmuting now would play its tail first.
+        await view.js("quiet()")
         await view.js("output.muted = false")
         try:
             answered.clear()
