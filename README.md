@@ -4,6 +4,8 @@
 
 <p align="center"><img src="images/listening-dark.png" width="300" alt="T3 Voice during a call, dark"> &nbsp; <img src="images/listening-light.png" width="300" alt="T3 Voice during a call, light"></p>
 
+<p align="center"><a href="images/intro.mp4"><img src="images/intro-poster.png" width="720" alt="Intro video: T3 Voice in a real T3 Code thread"></a><br><a href="images/intro.mp4">▶ Watch the intro (66 s, with sound)</a></p>
+
 Talk to your T3 Code agent. Type `/voice` in a thread, and a small popup calls that thread. Say what you want, and the agent's answer is read back to you. Everything you say lands in the T3 chat as an ordinary message, so the thread keeps the whole conversation.
 
 T3 Voice runs on Windows and uses Codex realtime voice through your own ChatGPT subscription. The voice model only listens and speaks. Your T3 agent does the work.
