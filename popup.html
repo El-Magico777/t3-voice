@@ -41,7 +41,7 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
 .b{width:30px;height:30px;border-radius:50%;border:0;display:grid;place-items:center;cursor:pointer;padding:0;color:var(--text);background:var(--control);transition:filter .15s,transform .1s}
 .b:hover{filter:brightness(1.15)}.b:active{transform:scale(.94)}.b:disabled{opacity:.4;pointer-events:none}
 .b svg{width:16px;height:16px}
-.b.on{color:var(--warning)}
+.b.on{background:var(--warning);color:#000}
 .b.end{background:var(--error);color:#fff}
 .b.call{background:var(--accent);color:var(--on-accent);display:none;flex:1;width:auto;height:30px;border-radius:999px;gap:7px;justify-content:center;align-items:center;font-family:inherit;font-size:12px;font-weight:600}
 .b.call svg{width:14px;height:14px}
@@ -396,9 +396,9 @@ function update(next) {
   $('st').textContent = S.note || LABEL[s];
   $('status').classList.toggle('note', !!S.note);
   tick();
-  $('mute').classList.toggle('on', s === 'muted');
+  $('mute').classList.toggle('on', S.muted);
   $('mute').disabled = s === 'connecting';
-  $('slash').setAttribute('visibility', s === 'muted' ? 'visible' : 'hidden');
+  $('slash').setAttribute('visibility', S.muted ? 'visible' : 'hidden');
   applyTheme();
   if ($('settings').classList.contains('open')) renderSettings();
   renderThreads();
