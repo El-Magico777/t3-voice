@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+:root{--ok:#3ee0b0;--think:#ffc36b;--talk:#a99bff;--off:#7d8a90;--bad:#ff6b6b}
+*{box-sizing:border-box}
+html,body{margin:0;background:#12171e;overflow:hidden;font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;user-select:none;cursor:default}
+
+.pop{position:relative;width:100%;color:#eef3f6;border-radius:20px;overflow:hidden;
+  background:linear-gradient(180deg,#1b2129,#12171e);
+  border:1px solid #ffffff1c;box-shadow:inset 0 1px 0 #ffffff14;
+  transition:opacity .3s,transform .3s}
+.pop.gone{opacity:0;transform:translateY(-8px) scale(.97);pointer-events:none}
+.main{display:flex;align-items:center;gap:12px;padding:12px 12px 12px 14px}
+.orb{--c:var(--ok);position:relative;width:42px;height:42px;flex:none;border-radius:50%;display:grid;place-items:center;
+  background:radial-gradient(circle at 35% 30%,color-mix(in srgb,var(--c) 45%,#fff 0%) 0%,color-mix(in srgb,var(--c) 30%,#0000) 60%,#0000 72%);
+  box-shadow:0 0 22px -4px var(--c)}
+.orb:before{content:"";position:absolute;inset:-4px;border-radius:50%;border:1.5px solid var(--c);opacity:.35;animation:ring 2.4s ease-out infinite}
+@keyframes ring{0%{transform:scale(.9);opacity:.5}100%{transform:scale(1.25);opacity:0}}
+.bars{display:flex;gap:3px;align-items:center;height:18px}
+.bars i{width:3px;border-radius:3px;background:#fff;height:30%;animation:wave 1s ease-in-out infinite}
+.bars i:nth-child(2){animation-delay:-.2s}.bars i:nth-child(3){animation-delay:-.45s}.bars i:nth-child(4){animation-delay:-.1s}.bars i:nth-child(5){animation-delay:-.6s}
+@keyframes wave{0%,100%{height:25%}50%{height:100%}}
+.text{min-width:0;flex:1}
+.title{font-weight:650;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.01em}
+.status{font-size:12px;color:#a8b3bb;margin-top:2px;display:flex;gap:6px;align-items:center;white-space:nowrap}
+.status #st{overflow:hidden;text-overflow:ellipsis}
+.status.note #st{color:var(--think)}
+.status .t{font-variant-numeric:tabular-nums;color:#6f7c85;flex:none}
+.btns{display:flex;gap:6px}
+.b{width:36px;height:36px;border-radius:50%;border:0;display:grid;place-items:center;cursor:pointer;color:#e9eef1;background:#ffffff12;transition:background .15s,transform .1s;padding:0}
+.b:hover{background:#ffffff22}.b:active{transform:scale(.94)}.b:disabled{opacity:.4;pointer-events:none}
+.b.on{background:#ffc36b2e;color:var(--think)}
+.b.end{background:#e5484d;color:#fff}.b.end:hover{background:#f2555a}
+.b.call{background:#2fbf8f;color:#fff;display:none}.b.call:hover{background:#38d29f}
+.x{position:absolute;top:7px;right:9px;width:18px;height:18px;border-radius:50%;border:0;background:transparent;color:#7d8a90;cursor:pointer;font-size:11px;line-height:18px;display:none;padding:0}
+.x:hover{background:#ffffff14;color:#e9eef1}
+.pop[data-s=ended] .x{display:block}.pop[data-s=ended] .main{padding-right:34px}
+.pop[data-s=ended] .orb{--c:var(--off)}.pop[data-s=ended] .orb:before{animation:none;opacity:0}.pop[data-s=ended] .bars i{animation:none;height:3px;opacity:.4}
+.pop[data-s=ended] .end,.pop[data-s=ended] #mute{display:none}.pop[data-s=ended] .call{display:grid}
+.b svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.settings{display:none;padding:10px 12px 12px 14px;border-top:1px solid #ffffff10;font-size:12px;color:#9aa6ae}
+.settings.open{display:grid;gap:8px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.row label{min-width:0}
+.step{display:flex;align-items:center;gap:6px;color:#dfe6ea;font-variant-numeric:tabular-nums}
+.step button{width:24px;height:24px;border-radius:50%;border:0;background:#ffffff12;color:#e9eef1;cursor:pointer;font:inherit;padding:0}
+.step button:hover{background:#ffffff22}
+.step span{min-width:48px;text-align:center}
+.settings select{width:150px;padding:4px 6px;border-radius:8px;border:1px solid #ffffff1c;background:#1d242c;color:#dfe6ea;font:inherit}
+.settings .hint{font-size:11px;color:#6f7c85}
+.gear{background:transparent;color:#9aa6ae}
+.settings .add,.settings input{all:unset;box-sizing:border-box;padding:6px 8px;border-radius:8px;color:#dfe6ea;cursor:pointer}
+.settings .add:hover{background:#ffffff12}
+.settings .actions{display:flex;justify-content:space-between}
+.settings .remove{color:#9aa6ae}
+.settings .remove.confirm{color:var(--bad)}
+.settings input{cursor:text;background:#ffffff12;user-select:text}
+.gear:hover,.gear.on{background:#ffffff14;color:#e9eef1}
+.gear svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+.pop[data-s=connecting] .orb{--c:var(--off)} .pop[data-s=connecting] .bars i{animation-duration:1.8s;opacity:.5}
+.pop[data-s=listening] .orb{--c:var(--ok)}
+.pop[data-s=thinking] .orb{--c:var(--think)} .pop[data-s=thinking] .bars i{animation:dot 1.2s ease-in-out infinite;height:4px;width:4px}
+.pop[data-s=thinking] .bars i:nth-child(n+4){display:none}
+.pop[data-s=thinking] .bars i:nth-child(2){animation-delay:.15s}.pop[data-s=thinking] .bars i:nth-child(3){animation-delay:.3s}
+@keyframes dot{0%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-4px)}}
+.pop[data-s=speaking] .orb{--c:var(--talk)} .pop[data-s=speaking] .bars i{animation-duration:.55s}
+.pop[data-s=muted] .orb{--c:var(--off)} .pop[data-s=muted] .orb:before{animation:none;opacity:.15}
+.pop[data-s=muted] .bars i{animation:none;height:3px;opacity:.5}
+</style>
+</head>
+<body>
+<div class="pop" id="pop" data-s="connecting" role="group" aria-label="T3 Voice">
+  <button class="x" id="close" aria-label="Close window" title="Close">✕</button>
+  <div class="main">
+    <div class="orb"><div class="bars"><i></i><i></i><i></i><i></i><i></i></div></div>
+    <div class="text">
+      <div class="title" id="title">T3 Voice</div>
+      <div class="status" id="status"><span id="st">Connecting…</span><span class="t" id="tm"></span></div>
+    </div>
+    <div class="btns">
+      <button class="b gear" id="gear" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+      <button class="b" id="mute" aria-label="Mute microphone" title="Mute"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path id="slash" d="M4 4l16 16" visibility="hidden"/></svg></button>
+      <button class="b call" id="call" aria-label="Call back" title="Call back"><svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2" fill="currentColor" stroke="none"/></svg></button>
+      <button class="b end" id="hang" aria-label="Hang up" title="Hang up"><svg viewBox="0 0 24 24"><path d="M3 14q9-8 18 0l-1.5 3.5-4.5-1.2v-2.6q-3-1-6 0v2.6L4.5 17.5z" fill="currentColor" stroke="none"/></svg></button>
+    </div>
+  </div>
+  <div class="settings" id="settings"></div>
+</div>
+<script>
+// Voice: a WebRTC call with Codex, driven from voice.py.
+const output = new Audio();
+output.autoplay = true;
+output.muted = true;
+let peer, audio, input, mic, channel, meter, lastSound = 0;
+// The microphone is chosen by name: WebView2 gives devices new ids in every session.
+async function openMic(name) {
+  const stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true}});
+  const match = name && (await microphones()).find(m => m.label === name);
+  if (!match || stream.getAudioTracks()[0].getSettings().deviceId === match.id) return stream;
+  stream.getTracks().forEach(track => track.stop());
+  return navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, deviceId: {exact: match.id}}});
+}
+async function offer(muted, micName) {
+  audio = new AudioContext();
+  await audio.resume();
+  peer = new RTCPeerConnection();
+  peer.ontrack = ({track}) => {
+    const stream = new MediaStream([track]);
+    output.srcObject = stream;
+    const analyser = audio.createAnalyser();
+    const silence = audio.createGain();
+    silence.gain.value = 0;
+    audio.createMediaStreamSource(stream).connect(analyser).connect(silence).connect(audio.destination);
+    const samples = new Float32Array(analyser.fftSize);
+    meter = setInterval(() => {
+      analyser.getFloatTimeDomainData(samples);
+      if (samples.some(value => Math.abs(value) > 0.01)) lastSound = performance.now();
+    }, 40);
+  };
+  input = await openMic(micName);
+  mic = input.getAudioTracks()[0];
+  mic.enabled = !muted;
+  const outgoing = audio.createMediaStreamDestination();
+  audio.createMediaStreamSource(input).connect(outgoing);
+  peer.addTrack(outgoing.stream.getAudioTracks()[0], outgoing.stream);
+  channel = peer.createDataChannel('oai-events');
+  await peer.setLocalDescription(await peer.createOffer());
+  return peer.localDescription.sdp;
+}
+async function accept(sdp) {
+  await peer.setRemoteDescription({type: 'answer', sdp});
+  if (channel.readyState !== 'open') {
+    await new Promise((resolve, reject) => {
+      channel.onopen = resolve;
+      setTimeout(() => reject(Error('Connecting to Codex takes too long.')), 20000);
+    });
+  }
+}
+async function microphones() {
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  return devices.filter(d => d.kind === 'audioinput' && !['default', 'communications'].includes(d.deviceId))
+    .map(d => ({id: d.deviceId, label: d.label}));
+}
+function quiet() {
+  const start = performance.now();
+  return new Promise(resolve => {
+    const check = setInterval(() => {
+      if (performance.now() - lastSound > 250 || performance.now() - start > 10000) {
+        clearInterval(check);
+        resolve();
+      }
+    }, 50);
+  });
+}
+function hangUp() {
+  clearInterval(meter);
+  input?.getTracks().forEach(track => track.stop());
+  peer?.close();
+  audio?.close();
+  output.srcObject = null;
+  output.muted = true;
+}
+
+const $ = id => document.getElementById(id), pop = $('pop'), api = () => window.pywebview.api;
+const LABEL = {connecting:'Connecting…', listening:'Listening', thinking:'T3 is thinking…', speaking:'T3 is answering', muted:'Muted', ended:'Hung up'};
+const SETTING_LABELS = {quiet: ['Send after silence', 's'], idle: ['Hang up after quiet', 'min'], wait: ['Wait for T3', 'min']};
+let S = {}, shown = '', adding = false;
+
+const pad = n => String(n).padStart(2, '0');
+function duration() {
+  if (!S.t0) return '';
+  const s = Math.max(0, Math.floor(((S.t1 || Date.now()) - S.t0) / 1000));
+  return '· ' + pad(Math.floor(s / 60)) + ':' + pad(s % 60);
+}
+function update(next) {
+  S = next;
+  const s = S.state === 'listening' && S.muted ? 'muted' : S.state;
+  pop.dataset.s = s;
+  pop.classList.remove('gone');
+  $('title').textContent = S.title;
+  $('st').textContent = S.note || LABEL[s];
+  $('status').classList.toggle('note', !!S.note);
+  $('tm').textContent = duration();
+  $('mute').classList.toggle('on', s === 'muted');
+  $('mute').disabled = s === 'connecting';
+  $('slash').setAttribute('visibility', s === 'muted' ? 'visible' : 'hidden');
+  if ($('settings').classList.contains('open')) renderSettings();
+}
+// Re-render only when the panel's content changed, so an open dropdown or a typed name survives state updates.
+function renderSettings(force) {
+  const key = JSON.stringify([S.account, S.accounts, S.settings, S.voices, S.mics, S.device]);
+  if (!force && (adding || key === shown)) return;
+  shown = key;
+  const panel = $('settings');
+  panel.replaceChildren();
+  const accounts = S.accounts.map(a => [a.name, a.limited ? `${a.name} (limit)` : a.name]);
+  const account = row('Account', select(accounts.length ? accounts : [['', 'No account']], S.account, name => api().choose_account(name)));
+  const add = document.createElement('button');
+  add.className = 'add';
+  add.textContent = '＋ Add account';
+  add.onclick = () => addInput(add);
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  actions.append(add);
+  if (S.account) {
+    const remove = document.createElement('button');
+    remove.className = 'add remove';
+    remove.textContent = 'Remove';
+    remove.onclick = () => {
+      if (!remove.classList.contains('confirm')) {
+        remove.classList.add('confirm');
+        remove.textContent = `Remove ${S.account}? Click again`;
+        return;
+      }
+      api().remove_account(S.account);
+    };
+    actions.append(remove);
+  }
+  panel.append(account, actions);
+  for (const [name, [label, unit]] of Object.entries(SETTING_LABELS)) {
+    const [, step, lowest, highest] = S.ranges[name];
+    const value = S.settings[name];
+    const stepper = document.createElement('span');
+    stepper.className = 'step';
+    stepper.innerHTML = '<button>−</button><span></span><button>+</button>';
+    stepper.querySelector('span').textContent = `${value.toFixed(step < 1 ? 1 : 0)} ${unit}`;
+    const [less, more] = stepper.querySelectorAll('button');
+    less.disabled = value <= lowest;
+    more.disabled = value >= highest;
+    less.onclick = () => api().change_setting(name, value - step);
+    more.onclick = () => api().change_setting(name, value + step);
+    panel.append(row(label, stepper));
+  }
+  const voices = [['', 'Default'], ...S.voices.map(v => [v, v[0].toUpperCase() + v.slice(1)])];
+  panel.append(row('Voice', select(voices, S.settings.voice, v => api().change_setting('voice', v))));
+  const mics = [['', S.device && !S.settings.mic ? `Windows default (${S.device})` : 'Windows default'], ...S.mics.map(m => [m.id, m.label])];
+  panel.append(row('Microphone', select(mics, S.settings.mic, m => api().change_setting('mic', m))));
+  const hint = document.createElement('div');
+  hint.className = 'hint';
+  hint.textContent = 'Voice and microphone apply to the next call.';
+  panel.append(hint);
+}
+function row(label, control) {
+  const element = document.createElement('div');
+  element.className = 'row';
+  const text = document.createElement('label');
+  text.textContent = label;
+  element.append(text, control);
+  return element;
+}
+function select(options, current, change) {
+  const element = document.createElement('select');
+  for (const [value, text] of options) element.add(new Option(text, value, false, value === current));
+  element.onchange = () => change(element.value);
+  return element;
+}
+function addInput(button) {
+  adding = true;
+  const input = document.createElement('input');
+  input.placeholder = 'Account name, then Enter';
+  input.maxLength = 32;
+  button.replaceWith(input);
+  api().focusable(true).then(() => input.focus());
+  const done = () => { if (!adding) return; adding = false; api().focusable(false); renderSettings(true); };
+  input.onkeydown = e => {
+    if (e.key === 'Enter' && input.value.trim()) { api().add_account(input.value); done(); }
+    if (e.key === 'Escape') done();
+  };
+  input.onblur = done;
+}
+
+$('mute').onclick = () => api().toggle_mute();
+$('hang').onclick = () => api().hang_up();
+$('call').onclick = () => api().call_back();
+$('close').onclick = () => { pop.classList.add('gone'); setTimeout(() => api().close(), 300); };
+$('gear').onclick = () => {
+  const open = $('settings').classList.toggle('open');
+  $('gear').classList.toggle('on', open);
+  if (open) renderSettings(true);
+};
+setInterval(() => { $('tm').textContent = duration(); }, 500);
+window.addEventListener('pywebviewready', () =>
+  new ResizeObserver(() => api().resize(document.body.offsetHeight)).observe(document.body));
+</script>
+</body>
+</html>

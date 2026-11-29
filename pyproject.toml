@@ -1,0 +1,7 @@
+[project]
+name = "t3-voice"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "pywebview>=6.2.1",
+]
