@@ -114,7 +114,7 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
 const output = new Audio();
 output.autoplay = true;
 output.muted = true;
-let peer, audio, input, mic, relay, outgoing, incoming, channel, meter, lastSound = 0;
+let peer, audio, input, mic, relay, outgoing, channel;
 // Sits between the microphone and the call. While the call sleeps it sends silence, keeps the last
 // half second, and reports speech; from then on it records, and once the call is back it sends the
 // recording, skipping quiet parts until it has caught up with the live microphone.
@@ -198,18 +198,7 @@ async function connect() {
   const connection = peer = new RTCPeerConnection();
   connection.ontrack = ({track}) => {
     if (peer !== connection) return;
-    const stream = new MediaStream([track]);
-    output.srcObject = stream;
-    const analyser = audio.createAnalyser();
-    const silence = audio.createGain();
-    silence.gain.value = 0;
-    incoming = audio.createMediaStreamSource(stream);
-    incoming.connect(analyser).connect(silence).connect(audio.destination);
-    const samples = new Float32Array(analyser.fftSize);
-    meter = setInterval(() => {
-      analyser.getFloatTimeDomainData(samples);
-      if (samples.some(value => Math.abs(value) > 0.01)) lastSound = performance.now();
-    }, 40);
+    output.srcObject = new MediaStream([track]);
   };
   connection.addTrack(outgoing.stream.getAudioTracks()[0], outgoing.stream);
   channel = connection.createDataChannel('oai-events');
@@ -217,9 +206,6 @@ async function connect() {
   return connection.localDescription.sdp;
 }
 function disconnect() {
-  clearInterval(meter);
-  lastSound = 0;
-  incoming?.disconnect();
   peer?.close();
   peer = null;
   output.srcObject = null;
@@ -244,17 +230,6 @@ async function microphones() {
   const devices = await navigator.mediaDevices.enumerateDevices();
   return devices.filter(d => d.kind === 'audioinput' && !['default', 'communications'].includes(d.deviceId))
     .map(d => ({id: d.deviceId, label: d.label}));
-}
-function quiet() {
-  const start = performance.now();
-  return new Promise(resolve => {
-    const check = setInterval(() => {
-      if (performance.now() - lastSound > 250 || performance.now() - start > 10000) {
-        clearInterval(check);
-        resolve();
-      }
-    }, 50);
-  });
 }
 function hangUp() {
   input?.getTracks().forEach(track => track.stop());

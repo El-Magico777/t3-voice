@@ -108,7 +108,8 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         waiting, stopped = asyncio.Event(), asyncio.Event()
 
         async def send(cli, *args, speech, timeout):
-            self.assertEqual(speech, b"Test message")
+            self.assertTrue(speech.startswith(voice.AGENT_NOTE.encode()))
+            self.assertTrue(speech.endswith(b"Test message"))
             waiting.set()
             try:
                 await asyncio.Future()
@@ -116,8 +117,8 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
                 stopped.set()
                 return {"threadId": "example", "status": "completed", "reply": "Late answer"}
 
+        self.view.settings["quiet"] = 0.5
         incoming.put_nowait(("thread/realtime/transcript/delta", {"role": "user", "delta": "Test message"}))
-        incoming.put_nowait(("thread/realtime/itemAdded", {"item": {"type": "handoff_request"}}))
         with patch("voice.t3", send), patch.object(voice.Link, "wake", new_callable=AsyncMock):
             self.calls.active = asyncio.create_task(voice.conversation(codex, "voice", self.calls.current, self.view))
             await asyncio.wait_for(waiting.wait(), 2)
@@ -125,6 +126,69 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(stopped.is_set())
         self.assertEqual(self.view.state, "ended")
         codex.rpc.assert_not_awaited()
+
+    async def test_a_handoff_during_a_pause_does_not_split_the_sentence(self):
+        incoming = asyncio.Queue()
+        codex = Mock(event=incoming.get, rpc=AsyncMock())
+        self.view.js = AsyncMock()
+        self.view.settings["quiet"] = 0.5
+        sent = asyncio.Queue()
+
+        async def send(cli, *args, speech, timeout):
+            await sent.put(speech)
+            await asyncio.Future()
+
+        with patch("voice.t3", send), patch.object(voice.Link, "wake", new_callable=AsyncMock):
+            self.calls.active = asyncio.create_task(voice.conversation(codex, "voice", self.calls.current, self.view))
+            incoming.put_nowait(("thread/realtime/transcript/delta", {"role": "user", "delta": "Look at my"}))
+            incoming.put_nowait(("thread/realtime/itemAdded", {"item": {"type": "handoff_request"}}))
+            await asyncio.sleep(0.2)
+            incoming.put_nowait(("thread/realtime/transcript/delta", {"role": "user", "delta": " voice app."}))
+            self.assertTrue((await asyncio.wait_for(sent.get(), 2)).endswith(b"Look at my voice app."))
+            await self.calls.hang_up()
+
+    async def test_progress_is_quiet_background_and_the_final_answer_is_spoken_once(self):
+        incoming, calls = asyncio.Queue(), []
+        thread = ["Old message."]  # the agent's messages, oldest first
+        finished = asyncio.Event()
+
+        def thread_messages(path, thread_id, after):
+            return ([], len(thread)) if after is None else (thread[after:], len(thread))
+
+        async def rpc(method, params):
+            if method.startswith("thread/realtime/append"):
+                calls.append((method, params.get("role"), params["text"]))
+            if method == "thread/realtime/appendSpeech":
+                incoming.put_nowait(("thread/realtime/transcript/done", {"role": "assistant", "text": "Told."}))
+
+        async def send(cli, *args, speech, timeout):
+            thread.append("Looking at the code first.")
+            await finished.wait()
+            thread.append("The final answer.")
+            return {"threadId": "example", "status": "completed", "reply": "The final answer."}
+
+        self.view.js = AsyncMock()
+        self.view.settings["quiet"] = 0.5
+        incoming.put_nowait(("thread/realtime/transcript/delta", {"role": "user", "delta": "A question"}))
+        with patch("voice.t3", send), patch("voice.thread_messages", thread_messages), \
+                patch("voice.FOLLOW_EVERY", .05), patch.object(voice.Link, "wake", new_callable=AsyncMock):
+            self.calls.active = asyncio.create_task(
+                voice.conversation(Mock(event=incoming.get, rpc=rpc), "voice", {**self.calls.current, "link": None}, self.view))
+            for _ in range(40):
+                await asyncio.sleep(.05)
+                if calls:
+                    break
+            finished.set()
+            for _ in range(40):
+                await asyncio.sleep(.05)
+                if any(method.endswith("Speech") for method, _, _ in calls) and self.view.state == "listening":
+                    break
+            await self.calls.hang_up()
+        progress = [call for call in calls if call[0] == "thread/realtime/appendText"]
+        self.assertEqual([role for _, role, _ in progress], ["developer"])
+        self.assertIn("Looking at the code first.", progress[0][2])
+        self.assertEqual([call for call in calls if call[0] == "thread/realtime/appendSpeech"],
+                         [("thread/realtime/appendSpeech", None, "The final answer.")])
 
     async def test_hangup_only_resumes_players_the_call_paused(self):
         def player(paused, status=voice.Playback.PAUSED):
