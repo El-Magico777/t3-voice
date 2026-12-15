@@ -29,6 +29,18 @@ You need Windows 10 or 11, T3 Code with its `t3` command, the Codex CLI with a C
 
 That's it. From now on, `/voice` starts talking straight away.
 
+### Call from a T3 action or shortcut
+
+You can start or switch a call without sending a prompt, even while the agent is busy. In **Settings → Projects → Actions**, add an action named **Call thread**. Use **Default actions** to share it across projects on this Windows machine. Replace the example path with the full path to your copy of T3 Voice.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Tools\t3-voice\start.ps1"
+```
+
+Run **Call thread** from the thread's Actions menu or assign it a keyboard shortcut. T3 passes the thread ID to the launcher. Switching tabs leaves the call where it is until you run the action again.
+
+If you only want the action, clone the repository and run `uv sync --locked` in its folder. You can skip the skill installer and follow the first-call sign-in steps above.
+
 ## Using T3 Voice
 
 <table>
@@ -83,6 +95,7 @@ You can also create the T3 sign-in code yourself, in T3 under Settings → Shari
 
 - **End of a sentence.** Codex hands a sentence over when its voice model judges it complete. Short fragments can wait for a long time, so the app also sends what you said after **Send after silence**.
 - **Talking while T3 works.** Your words go to the running turn at once, in `auto` mode, as if you pressed Enter in T3: they steer the running turn, or start a new turn if the thread is idle.
+- **When T3 asks for input.** If the command waiting for a reply reports that T3 needs your input, the call ends and the popup tells you to check the thread. Respond there, then choose **Call back**.
 - **Long or slow answers.** An answer over about 4,000 bytes is not read aloud; the popup shows "Long answer is in T3". If T3 needs longer than **Wait for T3**, the popup shows "Answer is in T3" and keeps listening.
 - **Other sound on the PC.** Apps that show up in Windows' media controls, such as a browser tab, Spotify or Media Player, pause when the call starts listening and resume when it ends. They stay paused through a thread switch. Anything you resume or close yourself during the call is left alone.
 - **Sleeping (beta).** With **Sleep when quiet** on, the call sleeps after 15 quiet seconds or as soon as you mute. Speech wakes it, and so do unmuting and an answer that is ready to be read aloud. Waking takes one to three seconds, but you can talk straight away. If a wake hears no words within 5 seconds, the call goes back to sleep. Any voice in the room can wake it, so mute when others are talking.

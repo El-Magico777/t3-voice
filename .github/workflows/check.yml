@@ -1,5 +1,4 @@
-# Installs T3 Voice on Windows and checks that the app loads.
-# A real call needs a microphone, Codex and T3, so this only catches broken installs and code.
+# Test the Windows app with simulated calls. No microphone or sign-in required.
 name: Check
 
 on:
@@ -14,4 +13,4 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.0
       - run: uv sync --locked
-      - run: uv run python -c "import voice"
+      - run: uv run --locked python -m unittest -v

@@ -40,6 +40,28 @@ def codex_error(message):
     return RuntimeError(message)
 
 
+async def cancel_tasks(*tasks):
+    """Wait for cleanup before another call can use the popup and microphone."""
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def stop_cli(process):
+    """A .cmd launcher and its child share the pipes. Stopping only cmd.exe leaves the read blocked."""
+    if process.returncode is not None:
+        return
+    taskkill = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
+    with suppress(OSError, subprocess.TimeoutExpired):
+        await asyncio.to_thread(subprocess.run, [taskkill, "/PID", str(process.pid), "/T", "/F"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=3)
+    if process.returncode is None:
+        process.kill()
+    with suppress(TimeoutError):
+        await asyncio.wait_for(process.wait(), 1)
+
+
 class Codex:
     def __init__(self, process):
         self.process = process
@@ -48,12 +70,21 @@ class Codex:
         self.serial = 0
         self.stopped = None
         self.reader = asyncio.create_task(self.read())
+        self.reader.add_done_callback(self.disconnected)
+
+    def disconnected(self, _reader):
+        for response in self.requests.values():
+            if not response.done():
+                response.set_exception(RuntimeError("The Codex connection closed."))
+        self.events.put_nowait(("closed", {}))
 
     async def send(self, message):
         self.process.stdin.write(json.dumps(message).encode() + b"\n")
         await self.process.stdin.drain()
 
     async def rpc(self, method, params):
+        if self.reader.done():
+            raise RuntimeError("The Codex connection closed.")
         self.serial += 1
         key = self.serial
         response = self.requests[key] = asyncio.get_running_loop().create_future()
@@ -83,7 +114,6 @@ class Codex:
                         response.set_exception(codex_error(message["error"]["message"]))
                     else:
                         response.set_result(message["result"])
-        self.events.put_nowait(("closed", {}))
 
     async def event(self):
         while True:
@@ -106,9 +136,8 @@ class Codex:
         try:
             await asyncio.wait_for(self.process.wait(), 4)
         except TimeoutError:
-            self.process.kill()
-            await self.process.wait()
-        await self.reader
+            await stop_cli(self.process)
+        await cancel_tasks(self.reader)
 
 
 async def t3(t3_cli, *args, speech=None, timeout=180):
@@ -118,9 +147,9 @@ async def t3(t3_cli, *args, speech=None, timeout=180):
     try:
         stdout, _ = await asyncio.wait_for(process.communicate(speech), timeout)
     finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
+        await stop_cli(process)
+    if process.returncode == 2 and args[0] == "send" and "--wait" in args:
+        raise RuntimeError("T3 needs your input. Check the thread.")
     if process.returncode:
         raise RuntimeError("T3 could not return the thread or the answer.")
     return json.loads(stdout)
@@ -132,7 +161,10 @@ async def copy_sign_in_code(t3_cli):
         t3_cli, "auth", "pairing", "create", "--scope", "orchestration:read", "--scope", "orchestration:operate",
         "--scope", "settings:write", "--scope", "source-control:write", "--ttl", "10m", "--label", "T3 Voice", "--json",
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
-    stdout, _ = await asyncio.wait_for(process.communicate(), 60)
+    try:
+        stdout, _ = await asyncio.wait_for(process.communicate(), 60)
+    finally:
+        await stop_cli(process)
     if process.returncode:
         raise RuntimeError("T3 could not create a sign-in code.")
     code = json.loads(stdout)["credential"]
@@ -304,12 +336,12 @@ async def talk(request, home, view):
             view.mics = [dict(id=mic["label"], label=device_name(mic["label"])) for mic in await view.js("microphones()")]
             await conversation(codex, voice, request, view)
         finally:
+            if view.ready:
+                await view.js("hangUp()")
             try:
                 await asyncio.wait_for(codex.rpc("thread/realtime/stop", {"threadId":voice}), 5)
             except (RuntimeError, OSError, TimeoutError):
                 pass
-            if view.ready:
-                await view.js("hangUp()")
 
 
 SLEEP_AFTER = 15  # seconds without speech before an idle call's voice connection sleeps
@@ -428,13 +460,15 @@ async def conversation(codex, voice, request, view):
     async def watch(awaitable):
         """Await something, but fail as soon as the Codex session or the voice connection fails."""
         task = asyncio.ensure_future(awaitable)
-        await asyncio.wait({task, listener, sleeper}, return_when=asyncio.FIRST_COMPLETED)
-        if not task.done():
-            task.cancel()
-            for failed in (listener, sleeper):
-                if failed.done():
-                    failed.result()
-        return task.result()
+        try:
+            done, _ = await asyncio.wait((*workers, task), return_when=asyncio.FIRST_COMPLETED)
+            for worker in workers:
+                if worker in done:
+                    worker.result()
+            return task.result()
+        finally:
+            if not task.done():
+                await cancel_tasks(task)
 
     async def speak(text):
         nonlocal speaking
@@ -459,9 +493,7 @@ async def conversation(codex, voice, request, view):
             await view.js("output.muted = true")
 
     view.mute_changed.set()
-    listener = asyncio.create_task(listen())
-    mic_task = asyncio.create_task(sync_mic())
-    sleeper = asyncio.create_task(link.run())
+    workers = (asyncio.create_task(listen()), asyncio.create_task(sync_mic()), asyncio.create_task(link.run()))
     try:
         await watch(link.wake())
         view.set("listening")
@@ -475,18 +507,19 @@ async def conversation(codex, voice, request, view):
                 await speak("It has been quiet for a while. Hanging up.")
                 raise RuntimeError(f"Hung up after {view.settings['idle']:g} quiet minutes")
             view.set("thinking")
-            reply = asyncio.ensure_future(t3(request["cli"], "send", "--wait", "--json", request["thread"], "-",
-                                             speech=spoken.encode(), timeout=view.settings["wait"] * 60))
+            reply = asyncio.create_task(t3(request["cli"], "send", "--wait", "--json", request["thread"], "-",
+                                           speech=spoken.encode(), timeout=view.settings["wait"] * 60))
+            extra = asyncio.create_task(requests.get())
             try:
-                while not reply.done():
-                    extra = asyncio.ensure_future(requests.get())
+                while True:
                     await watch(asyncio.wait({reply, extra}, return_when=asyncio.FIRST_COMPLETED))
                     if extra.done():
                         await watch(asyncio.to_thread(steer, request["link"], request["thread"], extra.result()))
-                    else:
-                        extra.cancel()
+                    if reply.done():
+                        break
+                    extra = asyncio.create_task(requests.get())
             finally:
-                reply.cancel()
+                await cancel_tasks(reply, extra)
             try:
                 result = reply.result()
             except TimeoutError:
@@ -499,9 +532,7 @@ async def conversation(codex, voice, request, view):
                 await speak(result["reply"])
             view.set("thinking" if requests.qsize() else "listening", "" if requests.qsize() else view.note)
     finally:
-        for task in (listener, mic_task, sleeper):
-            task.cancel()
-        await asyncio.gather(listener, mic_task, sleeper, return_exceptions=True)
+        await cancel_tasks(*workers)
 
 
 async def pause_media(view):
@@ -520,14 +551,19 @@ async def pause_media(view):
         while True:
             await view.live_changed.wait()
             view.live_changed.clear()
-            if view.live:
-                sessions = (await MediaSessions.request_async()).get_sessions()
-                paused.extend(session for session in sessions
-                              if session.get_playback_info().playback_status == Playback.PLAYING)
-                for session in paused:
-                    await session.try_pause_async()
-            else:
+            if not view.live:
                 await resume()
+                continue
+            try:
+                sessions = (await MediaSessions.request_async()).get_sessions()
+            except OSError:
+                continue
+            for session in sessions:
+                # Only resume media we actually paused. A player can disappear between the two calls.
+                with suppress(OSError):
+                    playing = session.get_playback_info().playback_status == Playback.PLAYING
+                    if playing and await session.try_pause_async():
+                        paused.append(session)
     finally:
         await resume()
 
@@ -640,6 +676,7 @@ class Calls:
         if is_link(self.accounts):
             raise RuntimeError("The account directory must be local to T3 Voice.")
         self.active = self.signing_in = self.current = None
+        self.transition = asyncio.Lock()
         view.accounts = names = self.available()
         try:
             saved = self.selected.read_text(encoding="utf-8")
@@ -714,30 +751,46 @@ class Calls:
             view.limited.add(view.account)
             view.set("ended", f"{view.account} hit its limit")
         except Exception as error:
-            view.set("ended", str(error).splitlines()[0] or "Connection failed.")
+            fallback = "Connection timed out. Try calling back." if isinstance(error, TimeoutError) else "Connection failed."
+            view.set("ended", str(error).partition("\n")[0] or fallback)
 
+    # Keep one owner of the microphone, even if a second button press arrives during cleanup.
     async def stop(self):
-        if self.active:
-            self.active.cancel()
-            await asyncio.gather(self.active, return_exceptions=True)
+        if self.active and not self.active.done():
+            await cancel_tasks(self.active)
+
+    def dial(self, announce=False):
+        if not self.view.closed.is_set():
+            self.active = asyncio.create_task(self.run({**self.current, "announce": announce}))
 
     async def hang_up(self):
-        self.view.set("ended")
-        await self.stop()
+        async with self.transition:
+            self.view.set("ended")
+            await self.stop()
 
     async def call_back(self, announce=False):
         """Call the current thread. After a switch to another thread, the call says that thread's name."""
-        await self.stop()
-        self.active = asyncio.create_task(self.run({**self.current, "announce": announce}))
+        async with self.transition:
+            await self.stop()
+            self.dial(announce)
 
     async def choose_account(self, name):
-        redial = self.active and not self.active.done()
-        self.save_account(name)
-        if redial:
-            await self.call_back()
+        async with self.transition:
+            if name not in self.view.accounts:
+                return
+            redial = self.active and not self.active.done()
+            if redial:
+                await self.stop()
+            self.save_account(name)
+            if redial:
+                self.dial()
 
     async def remove_account(self, name):
         """Delete an account's Codex home. A call on it stops first, because Codex keeps its files open."""
+        async with self.transition:
+            await self._remove_account(name)
+
+    async def _remove_account(self, name):
         view = self.view
         if name not in self.available():
             return
@@ -748,7 +801,7 @@ class Calls:
         try:
             await asyncio.to_thread(shutil.rmtree, self.accounts / name)
         except OSError:
-            view.set(view.state, f"Could not remove {name}.")
+            view.set("ended" if redial else view.state, f"Could not remove {name}.")
             return
         view.limited.discard(name)
         view.accounts = self.available()
@@ -760,7 +813,7 @@ class Calls:
         else:
             self.save_account(view.accounts[0])
             if redial:
-                await self.call_back()
+                self.dial()
 
     async def add_account(self, name):
         view = self.view
@@ -787,7 +840,7 @@ class Calls:
             view.accounts = self.available()
             await self.choose_account(home.name)
         except (RuntimeError, OSError, TimeoutError) as error:
-            view.set(view.state, str(error).splitlines()[0] or "Sign-in took too long. Try again.")
+            view.set(view.state, str(error).partition("\n")[0] or "Sign-in took too long. Try again.")
 
     async def load_threads(self):
         view = self.view
