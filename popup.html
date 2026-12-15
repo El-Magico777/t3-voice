@@ -34,7 +34,8 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
 .controls{display:flex;align-items:center;gap:6px;padding:8px 10px 10px 12px}
 .state{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;color:var(--muted);white-space:nowrap}
 .state #st{overflow:hidden;text-overflow:ellipsis}
-.state.note #st{color:var(--warning)}
+.note{padding:0 12px 10px;font-size:12px;line-height:1.4;color:var(--warning);overflow-wrap:anywhere;max-height:100px;overflow:auto;user-select:text}
+.note:empty{display:none}
 .state .t{font-variant-numeric:tabular-nums;flex:none}
 
 /* Hierarchy: the gear is small and quiet, mute is a normal control, hang-up and call-back stand out. */
@@ -57,14 +58,10 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
 .pop[data-s=speaking] .bars i{animation-duration:.55s}
 .pop[data-s=muted] .orb,.pop[data-s=ended] .orb{--c:var(--muted)}
 .pop[data-s=muted] .bars i,.pop[data-s=ended] .bars i{animation:none;height:2px;opacity:.6}
-/* Hung up: the call time moves next to the title and the bottom row becomes one call-back button.
-   A note (an error or a limit) keeps its place and the button shrinks beside it. */
+/* Hung up: the call time moves next to the title and the controls become one call-back button. */
 .pop[data-s=ended] .x{display:grid}.pop[data-s=ended] .clock{display:inline}
 .pop[data-s=ended] .end,.pop[data-s=ended] #mute,.pop[data-s=ended] .state{display:none}
 .pop[data-s=ended] .call{display:flex}
-.pop[data-s=ended] .state.note{display:flex;justify-content:flex-start}
-.pop[data-s=ended] .state.note .orb,.pop[data-s=ended] .state.note .t{display:none}
-.pop[data-s=ended] .state.note ~ .call{flex:none;padding:0 12px}
 
 .settings{display:none;padding:10px 12px 12px;border-top:1px solid var(--border);font-size:12px;color:var(--muted)}
 .settings.open{display:grid;gap:8px}
@@ -108,6 +105,7 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
     <button class="b end" id="hang" aria-label="Hang up" title="Hang up"><svg viewBox="0 0 24 24"><path d="M3 14q9-8 18 0l-1.5 3.5-4.5-1.2v-2.6q-3-1-6 0v2.6L4.5 17.5z" fill="currentColor" stroke="none"/></svg></button>
     <button class="b call" id="call" aria-label="Call back" title="Call back"><svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2" fill="currentColor" stroke="none"/></svg><span>Call back</span></button>
   </div>
+  <div class="note" id="note" role="status"></div>
   <div class="threads" id="threads"></div>
   <div class="settings" id="settings"></div>
 </div>
@@ -159,30 +157,47 @@ class Relay extends AudioWorkletProcessor {
 }
 registerProcessor('relay', Relay);`;
 // The microphone is chosen by name: WebView2 gives devices new ids in every session.
-async function openMic(name) {
-  const stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true}});
-  const match = name && (await microphones()).find(m => m.label === name);
-  if (!match || stream.getAudioTracks()[0].getSettings().deviceId === match.id) return stream;
-  stream.getTracks().forEach(track => track.stop());
-  return navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, deviceId: {exact: match.id}}});
+async function openMic(context, name) {
+  async function capture(deviceId) {
+    const stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, deviceId}});
+    // getUserMedia can finish after hang-up or even after the next call has started.
+    if (context !== audio) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    input = stream;
+    return stream.getAudioTracks()[0];
+  }
+  const track = await capture();
+  if (!track || !name) return track;
+  const match = (await microphones()).find(m => m.label === name);
+  if (context !== audio || !match || track.getSettings().deviceId === match.id) return track;
+  track.stop();
+  return capture({exact: match.id});
 }
 // The microphone stays open for the whole call; the connection to Codex comes and goes as the call sleeps.
 async function start(muted, micName) {
-  audio = new AudioContext();
-  await audio.resume();
-  input = await openMic(micName);
-  mic = input.getAudioTracks()[0];
+  const context = audio = new AudioContext();
+  await context.resume();
+  if (context !== audio) return;
+  const track = await openMic(context, micName);
+  if (context !== audio) return;
+  mic = track;
   mic.enabled = !muted;
-  await audio.audioWorklet.addModule(URL.createObjectURL(new Blob([RELAY], {type: 'text/javascript'})));
+  const url = URL.createObjectURL(new Blob([RELAY], {type: 'text/javascript'}));
+  try { await context.audioWorklet.addModule(url); }
+  finally { URL.revokeObjectURL(url); }
+  if (context !== audio) return;
   relay = new AudioWorkletNode(audio, 'relay', {outputChannelCount: [1]});
-  relay.port.onmessage = () => api().wake();
+  relay.port.onmessage = () => { if (context === audio) api().wake(); };
   outgoing = audio.createMediaStreamDestination();
   audio.createMediaStreamSource(input).connect(relay).connect(outgoing);
   return mic.label;
 }
 async function connect() {
-  peer = new RTCPeerConnection();
-  peer.ontrack = ({track}) => {
+  const connection = peer = new RTCPeerConnection();
+  connection.ontrack = ({track}) => {
+    if (peer !== connection) return;
     const stream = new MediaStream([track]);
     output.srcObject = stream;
     const analyser = audio.createAnalyser();
@@ -196,24 +211,32 @@ async function connect() {
       if (samples.some(value => Math.abs(value) > 0.01)) lastSound = performance.now();
     }, 40);
   };
-  peer.addTrack(outgoing.stream.getAudioTracks()[0], outgoing.stream);
-  channel = peer.createDataChannel('oai-events');
-  await peer.setLocalDescription(await peer.createOffer());
-  return peer.localDescription.sdp;
+  connection.addTrack(outgoing.stream.getAudioTracks()[0], outgoing.stream);
+  channel = connection.createDataChannel('oai-events');
+  await connection.setLocalDescription(await connection.createOffer());
+  return connection.localDescription.sdp;
+}
+function disconnect() {
+  clearInterval(meter);
+  lastSound = 0;
+  incoming?.disconnect();
+  peer?.close();
+  peer = null;
+  output.srcObject = null;
+  output.muted = true;
 }
 function rest() {
   relay.port.postMessage('sleep');
-  clearInterval(meter);
-  incoming?.disconnect();
-  peer.close();
-  output.srcObject = null;
+  disconnect();
 }
 async function accept(sdp) {
+  const events = channel;
   await peer.setRemoteDescription({type: 'answer', sdp});
-  if (channel.readyState !== 'open') {
+  if (events.readyState !== 'open') {
     await new Promise((resolve, reject) => {
-      channel.onopen = resolve;
-      setTimeout(() => reject(Error('Connecting to Codex takes too long.')), 20000);
+      const timer = setTimeout(() => reject(Error('Connecting to Codex takes too long.')), 20000);
+      events.onopen = () => { clearTimeout(timer); resolve(); };
+      events.onclose = () => { clearTimeout(timer); reject(Error('Codex disconnected.')); };
     });
   }
 }
@@ -234,12 +257,11 @@ function quiet() {
   });
 }
 function hangUp() {
-  clearInterval(meter);
   input?.getTracks().forEach(track => track.stop());
-  peer?.close();
+  input = null;
+  disconnect();
   audio?.close();
-  output.srcObject = null;
-  output.muted = true;
+  audio = null;
 }
 
 const $ = id => document.getElementById(id), pop = $('pop'), api = () => window.pywebview.api;
@@ -451,10 +473,12 @@ function update(next) {
   pop.classList.remove('gone');
   $('title').textContent = S.title;
   $('title').title = S.title;
-  $('st').textContent = S.note || LABEL[s];
-  $('status').classList.toggle('note', !!S.note);
+  $('st').textContent = LABEL[s];
+  $('note').textContent = S.note;
   tick();
   $('mute').classList.toggle('on', S.muted);
+  $('mute').setAttribute('aria-pressed', S.muted);
+  $('mute').title = S.muted ? 'Unmute' : 'Mute';
   $('mute').disabled = s === 'connecting';
   $('slash').setAttribute('visibility', S.muted ? 'visible' : 'hidden');
   applyTheme();
@@ -580,7 +604,11 @@ function addInput(button) {
 }
 
 $('mute').onclick = () => api().toggle_mute();
-$('hang').onclick = () => api().hang_up();
+$('hang').onclick = () => {
+  // Stop capture here, even if the Python side is still closing a command.
+  hangUp();
+  api().hang_up();
+};
 $('call').onclick = () => api().call_back();
 $('close').onclick = () => { pop.classList.add('gone'); setTimeout(() => api().close(), 300); };
 // The thread picker: recent unsettled threads from T3, grouped by project. Picking one switches the call.
