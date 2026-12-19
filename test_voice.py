@@ -31,6 +31,32 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.view.state, "ended")
         self.assertIn("timed out", self.view.note.lower())
 
+    async def test_unsuccessful_sign_in_never_leaves_the_browser_prompt_on_screen(self):
+        home = self.calls.accounts / "Demo"
+        home.mkdir()
+        for error in (KeyError("private response"), None):
+            with self.subTest(error=error), patch("voice.login", side_effect=error):
+                await self.calls.sign_in(home)
+                self.assertIn("sign-in", self.view.note.lower())
+                self.assertNotIn("private response", self.view.note)
+                self.assertNotIn("browser", self.view.note)
+                self.assertEqual(self.view.accounts, [])
+
+    async def test_unavailable_account_folder_and_thread_picker_report_the_failure(self):
+        (self.calls.accounts / "Demo").write_text("not a folder", encoding="utf-8")
+        await self.calls.add_account("Demo")
+        self.assertIn("account", self.view.note.lower())
+        with patch("voice.recent_threads", side_effect=OSError("private response")):
+            await self.calls.load_threads()
+        self.assertIn("threads", self.view.thread_error.lower())
+        self.assertNotIn("private response", self.view.thread_error)
+        with patch("voice.recent_threads", return_value=[]):
+            await self.calls.load_threads()
+        self.assertEqual(self.view.thread_error, "")
+        self.calls.inbox = self.calls.accounts
+        self.calls.switch_thread("other")
+        self.assertIn("still selected", self.view.note)
+
     async def test_wrong_thread_is_rejected_before_authorization_or_capture(self):
         found = {"thread": {"threadId": "other", "title": "Another thread"}}
         with patch("voice.t3", return_value=found), patch("voice.copy_sign_in_code") as copy, \
@@ -128,7 +154,7 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.view.settings["quiet"] = .01
         denied = voice.LinkDenied("Approval revoked")
         with patch("voice.thread_messages", side_effect=denied), patch("voice.t3") as send, \
-                patch.object(voice.Link, "wake", new_callable=AsyncMock):
+                patch.object(voice.VoiceConnection, "wake", new_callable=AsyncMock):
             with self.assertRaisesRegex(voice.LinkDenied, "Approval revoked"):
                 await asyncio.wait_for(voice.conversation(Mock(event=incoming.get), "voice",
                                        {**self.calls.current, "link": None}, self.view), 2)
@@ -290,7 +316,7 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
 
         self.view.settings["quiet"] = 0.5
         incoming.put_nowait(("thread/realtime/transcript/delta", {"role": "user", "delta": "Test message"}))
-        with patch("voice.t3", send), patch.object(voice.Link, "wake", new_callable=AsyncMock):
+        with patch("voice.t3", send), patch.object(voice.VoiceConnection, "wake", new_callable=AsyncMock):
             self.calls.active = asyncio.create_task(voice.conversation(codex, "voice", self.calls.current, self.view))
             await asyncio.wait_for(waiting.wait(), 2)
             await self.calls.hang_up()
@@ -309,7 +335,7 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
             await sent.put(speech)
             await asyncio.Future()
 
-        with patch("voice.t3", send), patch.object(voice.Link, "wake", new_callable=AsyncMock):
+        with patch("voice.t3", send), patch.object(voice.VoiceConnection, "wake", new_callable=AsyncMock):
             self.calls.active = asyncio.create_task(voice.conversation(codex, "voice", self.calls.current, self.view))
             incoming.put_nowait(("thread/realtime/transcript/delta", {"role": "user", "delta": "Look at my"}))
             incoming.put_nowait(("thread/realtime/itemAdded", {"item": {"type": "handoff_request"}}))
@@ -345,7 +371,7 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.view.js = AsyncMock()
         request = {**self.calls.current, "link": None}
         with patch("voice.thread_messages", messages), patch("voice.t3", send), patch("voice.steer", steer), \
-                patch("voice.FOLLOW_EVERY", .01), patch.object(voice.Link, "wake", new_callable=AsyncMock):
+                patch("voice.FOLLOW_EVERY", .01), patch.object(voice.VoiceConnection, "wake", new_callable=AsyncMock):
             self.calls.active = asyncio.create_task(
                 voice.conversation(Mock(event=incoming.get, rpc=rpc), "voice", request, self.view))
             try:
@@ -368,7 +394,7 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         async def rpc(method, params):
             sent.put_nowait(params["text"])
 
-        with patch("voice.t3", send), patch.object(voice.Link, "wake", new_callable=AsyncMock):
+        with patch("voice.t3", send), patch.object(voice.VoiceConnection, "wake", new_callable=AsyncMock):
             self.calls.active = asyncio.create_task(
                 voice.conversation(Mock(event=incoming.get, rpc=rpc), "voice", self.calls.current, self.view))
             try:

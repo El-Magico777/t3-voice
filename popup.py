@@ -45,11 +45,13 @@ class View:
         self.accounts = []
         self.limited = set()
         self.device = ""
-        self.settings = {name: default for name, (default, *_) in SETTINGS.items()} | {"voice": "", "mic": "", "appearance": "system", "light": "t3", "dark": "t3", "sleep": "off"}
+        self.settings = {name: default for name, (default, *_) in SETTINGS.items()} | {
+            "voice": "", "mic": "", "appearance": "system", "light": "t3", "dark": "t3", "sleep": "off"}
         self.voices = []
         self.mics = []
         self.thread = ""
         self.threads = None
+        self.thread_error = ""
         self.muted = False
         self.opening_mic = False
         self.asleep = True
@@ -124,7 +126,7 @@ class View:
                         accounts=[dict(name=name, limited=name in self.limited) for name in self.accounts],
                         device=self.device, muted=self.muted, asleep=self.asleep, t0=self.t0, t1=self.t1,
                         settings=self.settings, ranges=SETTINGS, voices=self.voices, mics=self.mics,
-                        thread=self.thread, threads=self.threads)
+                        thread=self.thread, threads=self.threads, threadError=self.thread_error)
             self.window.evaluate_js(f"update({json.dumps(data)})")
 
 

@@ -476,7 +476,7 @@ function renderThreads() {
   list.replaceChildren();
   const empty = text => { const line = document.createElement('div'); line.className = 'empty'; line.textContent = text; list.append(line); };
   if (S.threads == null) empty('Loading threads…');
-  else if (!S.threads.length) empty('No open threads found.');
+  else if (!S.threads.length) empty(S.threadError || 'No open threads found.');
   let project;
   for (const thread of S.threads || []) {
     if (thread.project !== project) {
