@@ -86,7 +86,7 @@ If you prefer not to run `install.ps1`:
 
 Without the skill, start a call with `start.ps1 -ThreadId <thread id>` from this folder.
 
-You can also create the T3 sign-in code yourself, in T3 under Settings → Sharing & access. The approval lasts 30 days; after that, the next call asks again.
+You can also create the T3 sign-in code yourself, in T3 under Settings → Sharing & access. The approval lasts 30 days. T3 Voice asks again if it expires or the local T3 server address changes.
 
 ## Details
 

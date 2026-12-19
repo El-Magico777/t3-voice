@@ -27,6 +27,16 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.view.state, "ended")
         self.assertIn("timed out", self.view.note.lower())
 
+    async def test_wrong_thread_is_rejected_before_authorization_or_capture(self):
+        found = {"thread": {"threadId": "other", "title": "Another thread"}}
+        with patch("voice.t3", return_value=found), patch("voice.copy_sign_in_code") as copy, \
+                patch("voice.link_t3"), patch("voice.talk") as talk:
+            await self.calls.run(self.calls.current)
+        copy.assert_not_awaited()
+        talk.assert_not_awaited()
+        self.assertEqual(self.view.state, "ended")
+        self.assertIn("thread", self.view.note.lower())
+
     async def test_provider_error_details_stay_out_of_log_and_popup(self):
         codex = voice.Codex(Mock(stdout=asyncio.StreamReader(), wait=AsyncMock()))
         self.addAsyncCleanup(codex.close)
