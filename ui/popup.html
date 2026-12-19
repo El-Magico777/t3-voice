@@ -978,9 +978,10 @@ function accountSettings(panel) {
     hint('Off stops the call at a usage limit. On tries each signed-in ChatGPT account once. The API is never selected automatically.'));
 }
 function usageSettings(panel) {
-  const locked = active() || S.previewing;
+  const locked = active() || S.previewing || S.closing;
   panel.append(setting('provider', 'Voice connection', [['chatgpt', 'ChatGPT plan'], ['api', 'GPT-Live-1.2 API']], locked));
-  if (locked) panel.append(hint('End the call or sample to change the connection or API key.'));
+  if (S.closing) panel.append(hint('Finishing the call…'));
+  else if (locked) panel.append(hint('End the call or sample to change the connection or API key.'));
   if (!usingApi()) {
     accountSettings(panel);
     panel.append(element('div', 'rule'), hint('The optional API connection bills the organization that owns the key. Paid credits may be used when promotional credits run out.'));
@@ -1034,7 +1035,7 @@ function appearanceSettings(panel) {
 // Keep the current menu, scroll position and text edit intact during transcript and usage updates.
 function renderSettings(force = false) {
   const key = JSON.stringify([tab, S.account, S.accounts, S.settings, S.voices, S.mics, S.device, active(),
-    S.account_voice, S.voice_note, S.api_voices, S.has_key, S.previewing, S.hotkey_error, S.usage?.blocked]);
+    S.account_voice, S.voice_note, S.api_voices, S.has_key, S.previewing, S.closing, S.hotkey_error, S.usage?.blocked]);
   if (!force && (editing || key === shown)) {
     if (tab === 'usage') updateCosts();
     return;

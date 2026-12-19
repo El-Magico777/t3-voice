@@ -112,6 +112,7 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.view.settings["quiet"] = .5
         audio = voice.ChatGPTVoice(self.codex, "voice", self.view)
         audio.awake = True
+        self.view.asleep = False
         target = voice.ThreadCall(None, "a", self.server.mcp, mode="auto", wait_seconds=180, prefix=voice.AGENT_NOTE)
         self.session = voice.Conversation(self.view, audio, target)
         self.calls.active = asyncio.create_task(self.session.run(await target.poll()))
@@ -495,6 +496,111 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: self.server.sent)
         self.assertEqual(self.server.sent[0]["message"], voice.AGENT_NOTE + "Ja, graag.")
 
+    async def test_sleep_waits_for_release_and_a_delayed_transcript_with_or_without_a_picture(self):
+        self.calls.change("sleep", "on")
+        self.calls.change("ptt", "on")
+        await self.connect()
+        audio = self.session.audio
+        self.codex.stop_realtime = AsyncMock()
+        for pointed in (False, True):
+            with self.subTest(pointed=pointed):
+                self.view.settings["ptt"] = "off" if pointed else "on"
+                self.view.picture = {"stage": "ready", "pointed": True} if pointed else None
+                self.view.draft = "Look here" if pointed else ""
+                self.view.hold(True)
+                self.assertTrue(self.view.held)
+                audio.touch(voice.SLEEP_AFTER if pointed else voice.RECHECK_AFTER)
+                audio.heard -= audio.quiet + 1
+                sleeper = asyncio.create_task(audio.run())
+                try:
+                    await self.until(lambda: self.view.asleep or not self.view.wake.is_set())
+                    self.assertFalse(self.view.asleep)
+                    self.view.hold(False)
+                    self.view.wake.set()
+                    await self.until(lambda: self.view.asleep or not self.view.wake.is_set())
+                    self.assertFalse(self.view.asleep)
+                    self.codex.stop_realtime.assert_not_awaited()
+                    await self.say(" Last words.")
+                    self.assertFalse(self.server.sent)
+                    self.session.clear()
+                finally:
+                    await voice.cancel_tasks(sleeper)
+        self.view.toggle_mute()
+        sleeper = asyncio.create_task(audio.run())
+        try:
+            await self.until(lambda: self.view.asleep)
+            self.codex.stop_realtime.assert_awaited_once_with("voice")
+        finally:
+            await voice.cancel_tasks(sleeper)
+
+    async def test_failed_or_interrupted_playback_wake_drops_the_old_peer_before_replay(self):
+        await self.connect()
+        audio = self.session.audio
+        audio.awake, self.view.asleep = False, True
+        self.codex.stop_realtime = AsyncMock()
+        self.session.last_reply = "Answer"
+        starts = asyncio.Queue()
+        attempts = 0
+
+        async def rpc(method, params):
+            nonlocal attempts
+            if method == "thread/realtime/start":
+                attempts += 1
+                if attempts == 1:
+                    raise RuntimeError("Failed to start")
+                if attempts == 2:
+                    starts.put_nowait(True)
+                    await asyncio.Future()
+                self.incoming.put_nowait(("thread/realtime/sdp", {"sdp": "answer"}))
+
+        async def js(code):
+            if code == "connect()":
+                return "offer"
+            if code.startswith("accept(") and attempts == 3:
+                raise TimeoutError
+
+        self.codex.rpc.side_effect = rpc
+        self.view.js.side_effect = js
+        self.session.replay()
+        await self.until(lambda: "No audio" in self.view.note)
+        self.session.replay()
+        await asyncio.wait_for(starts.get(), 1)
+        self.session.stop()
+        self.session.replay()
+        await self.until(lambda: self.session.speech is None)
+        # Both the interrupted start request and the unanswered accept may own a remote session.
+        self.assertEqual(self.codex.stop_realtime.await_count, 2)
+        self.session.replay()
+        await self.until(lambda: any(c.args[0] == "thread/realtime/appendSpeech"
+                                     for c in self.codex.rpc.await_args_list))
+        connections = [c.args[0] for c in self.view.js.await_args_list
+                       if c.args[0].startswith(("connect(", "rest(", "accept("))]
+        self.assertEqual(connections, ["connect()", "rest()", "connect()", "rest()",
+                                       "connect()", 'accept("answer")', "rest()", "connect()", 'accept("answer")'])
+        self.assertFalse(self.view.asleep)
+        self.assertFalse(self.server.sent)
+
+    async def test_unconfirmed_wake_cleanup_blocks_replay_and_ends_the_audio_worker(self):
+        await self.connect()
+        audio = self.session.audio
+        audio.awake, self.view.asleep = False, True
+        self.codex.rpc.side_effect = RuntimeError("Start failed")
+
+        async def js(code):
+            if code == "rest()":
+                raise TimeoutError
+            return "offer"
+
+        self.view.js.side_effect = js
+        self.session.last_reply = "Answer"
+        self.session.replay()
+        await self.until(lambda: "No audio" in self.view.note)
+        with self.assertRaises(voice.VoiceError):
+            await audio.say("Try again")
+        with self.assertRaises(voice.VoiceError):
+            await asyncio.wait_for(audio.run(), 1)
+        self.assertEqual(self.codex.rpc.await_count, 1)
+
     async def test_out_of_order_press_never_reopens_a_released_microphone(self):
         self.calls.change("ptt", "on")
         await self.connect()
@@ -656,6 +762,79 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
 
     def emit(self, event_type, **kwargs):
         self.bridge.live_event(self.view.api.token, {"type": event_type, **kwargs})
+
+    async def test_server_closure_keeps_final_usage_and_expiry_reason_without_another_hangup(self):
+        self.simulate_api()
+        await self.calls.call_back()
+        await self.until(lambda: self.view.state == "listening")
+        self.emit("session.closed", reason="expired", usage={"seconds": 120})
+        self.emit("local.disconnected")
+        await asyncio.wait_for(self.calls.active, 2)
+        self.assertIn("expired", self.view.note)
+        self.assertNotIn("unconfirmed", self.view.note)
+        self.assertEqual(self.view.spending.snapshot(self.view.settings)["month"], .10)
+        self.post.assert_called_once()
+
+    async def test_paid_sample_surfaces_provider_failure_during_playback(self):
+        self.simulate_api()
+        sample = asyncio.create_task(self.calls.preview("api", "marin"))
+        await self.until(lambda: "resumeOutput()" in self.js_calls)
+        self.bridge.playback(self.view.call_id, True)
+        await self.until(lambda: self.view.sample_started)
+        self.emit("error", error={"code": "credit_balance_exhausted"})
+        self.emit("local.disconnected")
+        await asyncio.wait_for(sample, 1)
+        self.assertIn("credits", self.view.voice_note)
+        self.assertFalse(self.view.previewing)
+        self.assertFalse(self.server.sent)
+        self.assertEqual(self.post.call_count, 2)  # Create once, then hang up the unconfirmed session.
+
+    async def test_paid_sample_does_not_wait_for_channel_open_after_disconnection(self):
+        self.simulate_api()
+        js = self.view.js
+
+        async def disconnected(code):
+            if code.startswith("accept("):
+                self.emit("local.disconnected")
+                await asyncio.Future()
+            return await js(code)
+
+        self.view.js = disconnected
+        await asyncio.wait_for(self.calls.preview("api", "marin"), 1)
+        self.assertIn("disconnected", self.view.voice_note)
+        self.assertFalse(self.view.previewing)
+        self.assertIsNone(self.view.api)
+
+    async def test_changing_provider_waits_for_final_usage_and_keeps_unconfirmed_warning(self):
+        self.simulate_api()
+        closing, release = asyncio.Event(), asyncio.Event()
+        js = self.view.js
+
+        async def pause_close(code):
+            if code.startswith("sendLive(") and '"session.close"' in code:
+                closing.set()
+                await release.wait()
+                self.emit("local.disconnected")
+                return
+            return await js(code)
+
+        self.view.js = pause_close
+        await self.calls.call_back()
+        await self.until(lambda: self.view.state == "listening")
+        stop = asyncio.create_task(self.calls.hang_up())
+        try:
+            await asyncio.wait_for(closing.wait(), 1)
+            self.assertEqual(self.view.state, "ended")
+            self.calls.change("provider", "chatgpt")
+            self.assertEqual(self.view.provider, "api")
+            self.assertEqual(json.loads(self.calls.settings.read_text())["provider"], "api")
+        finally:
+            release.set()
+            await stop
+        self.assertIn("Final usage unconfirmed", self.view.note)
+        self.calls.change("provider", "chatgpt")
+        self.assertEqual(self.view.provider, "chatgpt")
+        self.assertIn("Final usage unconfirmed", self.view.note)
 
     async def test_api_round_trip_standby_and_budget_without_codex(self):
         self.simulate_api()

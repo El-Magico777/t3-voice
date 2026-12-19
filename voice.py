@@ -90,6 +90,7 @@ class ChatGPTVoice:
     def __init__(self, codex, voice, view):
         self.codex, self.voice, self.view = codex, voice, view
         self.awake = False
+        self.recovery_failed = False
         self.answer = None
         self.busy = 0  # answers being spoken
         self.heard = 0  # loop time of the last speech, answer or wake
@@ -150,17 +151,38 @@ class ChatGPTVoice:
         async with self.lock:
             if self.awake:
                 return
+            if self.recovery_failed:
+                raise VoiceError("Voice disconnected. Call back to reconnect.")
             view = self.view
             view.wake.clear()
-            sdp = await view.js("connect()")
-            self.answer = asyncio.get_running_loop().create_future()
-            await self.codex.rpc("thread/realtime/start", {"threadId":self.voice,"version":"v3","outputModality":"audio",
-                "transport":{"type":"webrtc","sdp":sdp}, "clientManagedHandoffs":True,
-                "includeStartupContext":False, "initialItems":[{"role":"developer","text":VOICE_ROLE}]})
-            async with asyncio.timeout(30):
-                answer = await self.answer
-            await view.js(f"accept({json.dumps(answer)})")
-            self.awake = True
+            needs_stop = False
+            try:
+                sdp = await view.js("connect()")
+                self.answer = asyncio.get_running_loop().create_future()
+                await self.codex.rpc("thread/realtime/start", {
+                    "threadId": self.voice, "version": "v3", "outputModality": "audio",
+                    "transport": {"type": "webrtc", "sdp": sdp}, "clientManagedHandoffs": True,
+                    "includeStartupContext": False, "initialItems": [{"role": "developer", "text": VOICE_ROLE}]})
+                needs_stop = True
+                async with asyncio.timeout(30):
+                    answer = await self.answer
+                await view.js(f"accept({json.dumps(answer)})")
+                self.awake = True
+            except (asyncio.CancelledError, OSError):
+                # The start request may have reached Codex even if its reply never arrived.
+                needs_stop = self.answer is not None
+                raise
+            finally:
+                self.answer = None
+                if not self.awake and view.state not in ("connecting", "ended"):
+                    # Playback may be cancelled or retried without ending the call. Drop held
+                    # microphone frames and the failed peer before another wake can take the lock.
+                    self.recovery_failed = True
+                    async with asyncio.timeout(3):
+                        await view.js("rest()")
+                        if needs_stop and view.session:
+                            await self.codex.stop_realtime(self.voice)
+                    self.recovery_failed = False
             self.touch(RECHECK_AFTER)
             view.asleep = False
             view.push()
@@ -170,7 +192,11 @@ class ChatGPTVoice:
         view = self.view
         while True:
             async with self.lock:
-                # A word or a reply can arrive while a progress update holds the connection.
+                if self.recovery_failed:
+                    raise VoiceError("Voice disconnected. Call back to reconnect.")
+                if view.held:
+                    # Keep the connection through a held pause and the last words after release.
+                    self.touch()
                 quiet = asyncio.get_running_loop().time() - self.heard > self.quiet
                 if (self.awake and not self.busy and view.state != "speaking" and (not view.draft or view.picture)
                         and not (view.session and view.session.speech)
@@ -208,6 +234,11 @@ async def direct(view, *, request=None, preview=None):
             meter.check_running(view.settings)
             view.push()
             await asyncio.sleep(1)
+
+    async def sample_events():
+        # Samples have no Conversation worker. Observe failures during setup and playback.
+        while True:
+            await audio.event()
 
     async def connected(answer):
         await view.js(f"accept({json.dumps(answer)})")
@@ -248,7 +279,7 @@ async def direct(view, *, request=None, preview=None):
             answer = await audio.start(offer)
         if preview:
             async with asyncio.timeout(SAMPLE_TIMEOUT):
-                await run_together(monitor(), connected(answer))
+                await run_together(monitor(), connected(answer), sample_events())
         else:
             await run_together(monitor(), connected(answer))
     finally:
@@ -350,7 +381,7 @@ class Calls:
         elif not isinstance(value, str) or name not in view.settings:
             return
         elif name == "provider":
-            if value not in ("chatgpt", "api") or (save and (view.state != "ended" or view.previewing)):
+            if value not in ("chatgpt", "api") or (save and (view.state != "ended" or view.previewing or view.closing)):
                 return
         elif name == "api_voice":
             if value not in VOICES:
@@ -378,7 +409,8 @@ class Calls:
             view.wake.set()
         elif name == "provider":
             view.provider = value
-            view.voice_note = view.note = ""
+            view.voice_note = ""
+            view.note = view.usage_note
             if value == "api":
                 self.check_key()
         elif name == "ptt" and view.session:
@@ -593,7 +625,7 @@ class Calls:
 
         finally:
             view.reset_call()
-            if view.usage_note and view.provider == "api":
+            if view.usage_note:
                 view.note = " ".join(filter(None, (view.note, view.usage_note)))
             view.push()
 
@@ -614,10 +646,16 @@ class Calls:
         # A thread switch may still be waiting for the next inbox poll.
         self.last_hang_up = time_ns()
         async with self.transition:
+            view = self.view
+            view.closing = True
             try:
-                self.view.set("ended", note)
+                try:
+                    view.set("ended", note)
+                finally:
+                    await self.stop()
             finally:
-                await self.stop()
+                view.closing = False
+                view.push()
 
     async def call_back(self, announce=False):
         """Call the current thread. After a switch to another thread, the call says that thread's name."""

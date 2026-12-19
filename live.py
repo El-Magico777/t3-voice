@@ -285,9 +285,11 @@ class Live:
             if not self.created:
                 return
         if self._started.is_set() and not self._closed.is_set():
-            with suppress(RuntimeError, TimeoutError, OSError):
+            with suppress(TimeoutError):
                 async with asyncio.timeout(3):
-                    await self._send("session.close")
+                    # The peer can close while its final report is still crossing the WebView bridge.
+                    with suppress(RuntimeError, OSError):
+                        await self._send("session.close")
                     await self._closed.wait()
         if not self.finalized:
             await asyncio.to_thread(self._hangup)

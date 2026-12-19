@@ -159,6 +159,20 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[1] for call in self.http.request.call_args_list],
                          ["/v1/live/sessions", "/v1/live/sessions/test-call/hangup"])
 
+    async def test_hangup_waits_for_usage_already_in_transit_on_a_closed_channel(self):
+        async def closed_channel(_command):
+            asyncio.get_running_loop().call_soon(
+                self.live.receive, self.live.token, {"type": "session.closed", "usage": {"seconds": 120}})
+            raise RuntimeError("Channel already closed")
+
+        self.live = Live("placeholder", closed_channel)
+        await self.live.start("offer")
+        self.receive("session.started")
+        await self.live.close()
+        self.assertTrue(self.live.finalized)
+        self.assertEqual(self.live.seconds, 120)
+        self.http.request.assert_called_once()
+
     async def test_cancel_during_create_closes_the_late_session(self):
         started = threading.Event()
         release = threading.Event()

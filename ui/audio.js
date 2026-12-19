@@ -204,7 +204,8 @@ function setPlaying(value) {
   playing = value;
   renderStatus();
   renderReply();
-  api().playback(outputCall, value);
+  // A transport failure during a sample is not a successful end of playback.
+  if (!stopping) api().playback(outputCall, value);
 }
 function stopOutput() {
   output.muted = true;
@@ -248,9 +249,11 @@ function monitorOutput(connection, track, callId) {
 async function connect(liveToken) {
   relay?.port.postMessage('hold');
   const connection = peer = new RTCPeerConnection(), callId = S.call_id;
-  connection.onconnectionstatechange = () => {
-    if (peer === connection && !stopping && connection.connectionState === 'failed') audioFailed();
-  };
+  if (!liveToken) {
+    connection.onconnectionstatechange = () => {
+      if (peer === connection && !stopping && connection.connectionState === 'failed') audioFailed();
+    };
+  }
   connection.ontrack = ({track}) => {
     if (peer === connection && !stopping) monitorOutput(connection, track, callId);
   };
@@ -286,16 +289,22 @@ function rest() {
 }
 async function accept(sdp) {
   const events = channel;
+  const live = liveChannel?.channel === events;
   await peer.setRemoteDescription({type: 'answer', sdp});
+  if (events !== channel || stopping) return;
   if (events.readyState !== 'open') {
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(Error('Voice connection timed out.')), 20000);
       events.onopen = () => { clearTimeout(timer); resolve(); };
-      events.onclose = () => { clearTimeout(timer); reject(Error('Voice disconnected.')); };
+      events.onclose = () => {
+        clearTimeout(timer);
+        if (live) resolve(); // attachLive forwards the reason, including during setup.
+        else reject(Error('Voice disconnected.'));
+      };
     });
   }
   if (events !== channel || stopping) return;
-  events.onclose = () => { if (events === channel && !stopping) audioFailed(); };
+  events.onclose = live ? null : () => { if (events === channel && !stopping) audioFailed(); };
   output.muted = false;
   relay?.port.postMessage('flow');
 }

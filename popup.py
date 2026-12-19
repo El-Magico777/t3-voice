@@ -60,7 +60,7 @@ class View:
         self.api_voices = [dict(id=k, label=v, sample=True) for k, v in VOICES.items()]
         self.api = self.codex = None
         self.provider = "chatgpt"
-        self.previewing = self.has_key = False
+        self.closing = self.previewing = self.has_key = False
         self.project = self.link = self.hotkey_error = self.usage_note = ""
         self.reset_voices()
         self.reset_call()
@@ -205,7 +205,7 @@ class View:
                 "state", "note", "title", "project", "account", "device", "muted", "asleep", "t0", "t1",
                 "settings", "voices", "mics", "thread", "threads", "call_id", "held", "draft", "draft_id",
                 "deadline", "picture", "question", "delivery", "can_replay", "has_reply", "summary", "provider", "has_key",
-                "account_voice", "voice_note", "api_voices", "previewing", "hotkey_error")}
+                "account_voice", "voice_note", "api_voices", "previewing", "closing", "hotkey_error")}
             data.update(ranges=SETTINGS, usage=self.spending.snapshot(self.settings),
                         threadError=self.thread_error,
                         pointing=bool(self.session and self.session.pointing),
