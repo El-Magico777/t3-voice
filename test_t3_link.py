@@ -50,7 +50,7 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         return task, query["redirect_uri"][0], query["state"][0]
 
     async def test_unrelated_callback_cannot_approve_or_abort_sign_in(self):
-        response = BytesIO(b'{"access_token":"new-token","expires_in":3600}')
+        response = BytesIO(b'{"access_token":"new-token","expires_in":3600,"scope":"orchestration:read orchestration:operate"}')
         client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with patch.object(t3_link, "local_request", return_value=response):
             task, redirect, state = await self.open_sign_in()
@@ -64,6 +64,25 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reply.status, 200)
             await asyncio.wait_for(task, 3)
         self.assertEqual(t3_link.read_link(self.path)["token"], "new-token")
+        with patch.object(t3_link, "mcp", return_value={"runtimeMode": "approval-required"}):
+            self.assertEqual(t3_link.approved_mode(self.path), "approval-required")
+
+    async def test_read_only_grant_cannot_become_a_voice_link(self):
+        response = BytesIO(b'{"access_token":"read-only","expires_in":3600,"scope":"orchestration:read"}')
+        with patch.object(t3_link, "local_request", return_value=response):
+            task, redirect, state = await self.open_sign_in()
+            client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            callback = redirect + "?" + urlencode({"state": state, "code": "test-code"})
+            with await asyncio.to_thread(client.open, callback, timeout=3):
+                with self.assertRaises(t3_link.LinkDenied):
+                    await asyncio.wait_for(task, 3)
+        self.assertEqual(t3_link.read_link(self.path), self.link)
+
+    def test_existing_links_only_need_new_approval_when_the_grant_is_ambiguous(self):
+        with patch.object(t3_link, "mcp", return_value={"runtimeMode": "approval-required"}):
+            self.assertIsNone(t3_link.approved_mode(self.path))
+        with patch.object(t3_link, "mcp", return_value={"runtimeMode": "full-access"}):
+            self.assertEqual(t3_link.approved_mode(self.path), "full-access")
 
     async def test_hangup_during_authorization_keeps_the_existing_link(self):
         entered, release = threading.Event(), threading.Event()
@@ -157,11 +176,13 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), new_link)
 
     def test_skip_withdrawn_messages_and_refuse_progress_from_a_different_thread(self):
-        page = {"thread": {"threadId": "example"}, "items": [
+        page = {"thread": {"threadId": "example", "runtimeMode": "auto"}, "items": [
             {"position": 1, "type": "assistant_message", "status": "cancelled", "text": ""},
             {"position": 2, "type": "assistant_message", "status": "completed", "text": "Progress"},
             {"position": 3, "type": "assistant_message", "status": "running", "text": "Partial"}]}
         with patch.object(t3_link, "mcp", return_value=page):
-            self.assertEqual(t3_link.thread_messages(self.path, "example", 0), (["Progress"], 2))
+            self.assertEqual(t3_link.thread_messages(self.path, "example", 0, "auto"), (["Progress"], 2))
             with self.assertRaises(RuntimeError):
-                t3_link.thread_messages(self.path, "other", 0)
+                t3_link.thread_messages(self.path, "other", 0, "full-access")
+            with self.assertRaises(t3_link.LinkDenied):
+                t3_link.thread_messages(self.path, "example", 0, "approval-required")

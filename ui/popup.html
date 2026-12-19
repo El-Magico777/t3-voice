@@ -297,8 +297,8 @@ const darkMode = matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
   const settings = S.settings || {appearance: 'system', light: 't3', dark: 't3'};
   const mode = settings.appearance === 'system' ? (darkMode.matches ? 'dark' : 'light') : settings.appearance;
-  const theme = THEMES[settings[mode]] || THEMES.t3;
-  for (const [key, value] of Object.entries(theme[mode])) document.documentElement.style.setProperty('--' + key, value);
+  const colors = THEMES[settings[mode]]?.[mode] || THEMES.t3[mode];
+  for (const [key, value] of Object.entries(colors)) document.documentElement.style.setProperty('--' + key, value);
 }
 darkMode.onchange = applyTheme;
 const SETTING_LABELS = {quiet: ['Send after silence', 's'], idle: ['Hang up after quiet', 'min'], wait: ['Wait for T3', 'min']};

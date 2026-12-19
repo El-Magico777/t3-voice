@@ -37,7 +37,7 @@ You can start or switch a call without sending a prompt, even while the agent is
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Tools\t3-voice\start.ps1"
 ```
 
-Run **Call thread** from the thread's Actions menu or assign it a keyboard shortcut. T3 passes the thread ID to the launcher. Switching tabs leaves the call where it is until you run the action again.
+Run **Call thread** from the thread's Actions menu or assign it a keyboard shortcut. T3 passes the thread ID to the launcher. Switching tabs leaves the call where it is until you run the action again. The popup keeps using the T3 command it started with. Close the popup before switching T3 installations.
 
 If you only want the action, clone the repository and run `uv sync --locked` in its folder. You can skip the skill installer and follow the first-call sign-in steps above.
 
@@ -100,7 +100,7 @@ You can also create the T3 sign-in code yourself, in T3 under Settings → Shari
 - **Long or slow answers.** An answer over about 4,000 bytes is not spoken; the popup shows "Long answer is in T3". If T3 needs longer than **Wait for T3**, the popup shows "Answer is in T3" and keeps listening.
 - **Other sound on the PC.** Apps that show up in Windows' media controls, such as a browser tab, Spotify or Media Player, pause when the call starts listening and resume when it ends. They stay paused through a thread switch. Anything you resume or close yourself during the call is left alone.
 - **Sleeping (beta).** With **Sleep when quiet** on, the call sleeps after 15 quiet seconds or as soon as you mute. Speech wakes it, and so do unmuting and an answer that is ready to be told. Waking takes one to three seconds, but you can talk straight away. If a wake hears no words within 5 seconds, the call goes back to sleep. Any voice in the room can wake it, so mute when others are talking.
-- **Access modes.** The access mode you approve is a ceiling: T3 Voice can only send to threads that run in that mode or a lower one. What your agent may do depends on the thread's own mode.
+- **Access modes.** T3 Voice checks your approved access mode before opening the microphone and checks the thread's mode again before sending speech through the local T3 command. If the check fails, the call ends. Steering uses the approved T3 connection directly. An older link may need approval once more if T3 Voice cannot tell whether it grants permission to send messages.
 
 </details>
 
@@ -125,7 +125,7 @@ All data lives in `%LOCALAPPDATA%\T3 Voice`:
 | `accounts\<name>\` | `CODEX_HOME` for each account, including its ChatGPT sign-in (`auth.json`) |
 | `account.txt` | The selected account |
 | `thread.json` | The latest `/voice` request from `start.ps1` |
-| `t3-link.json` | The T3 MCP access token and its expiry |
+| `t3-link.json` | The local T3 address, MCP access token, expiry and confirmation of permission to send messages |
 | `settings.json` | Your settings |
 | `position.json` | Where the popup was last dragged |
 | `voice.log` | Diagnostic events with timestamps, text lengths, connection changes and error categories |

@@ -13,7 +13,6 @@ import re
 import shutil
 from stat import FILE_ATTRIBUTE_REPARSE_POINT
 import subprocess
-from tempfile import NamedTemporaryFile
 import threading
 import traceback
 from time import time, time_ns
@@ -25,7 +24,9 @@ from winrt.windows.media.control import (
     GlobalSystemMediaTransportControlsSessionManager as MediaSessions,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Playback)
 
-from t3_link import AGENT_NOTE, check_thread, link_t3, read_link, recent_threads, steer, thread_messages
+from local_state import read_json, write_json
+from t3_link import (AGENT_NOTE, LinkDenied, approved_mode, check_thread, link_t3, recent_threads,
+                     require_mode, steer, thread_messages)
 
 
 class CodexLimit(RuntimeError):
@@ -430,9 +431,13 @@ async def conversation(codex, voice, request, view):
 
     async def read_progress(position):
         try:
-            async with asyncio.timeout(5):
-                return await asyncio.to_thread(thread_messages, request["link"], request["thread"], position)
+            async with asyncio.timeout(15 if position is None else 5):
+                return await asyncio.to_thread(thread_messages, request["link"], request["thread"], position, request["mode"])
+        except LinkDenied:
+            raise
         except (RuntimeError, OSError, KeyError, TypeError, ValueError) as error:
+            if position is None:
+                raise LinkDenied("T3 could not confirm access. Check T3 and call back.") from error
             log("thread not followed", reason=type(error).__name__)
             return None
 
@@ -650,46 +655,63 @@ class View:
             self.window.evaluate_js(f"update({json.dumps(data)})")
 
 
+def t3_cli_path():
+    return os.environ.get("T3CODE_CLI_PATH", str(Path.home() / ".t3/bin/t3.cmd"))
+
+
 class Calls:
     """The calls to a T3 thread: dial, hang up, call back, switch account."""
 
     def __init__(self, view, folder):
         self.view = view
+        self.cli = t3_cli_path()
         self.accounts = folder / "accounts"
         self.selected = folder / "account.txt"
         self.accounts.mkdir(exist_ok=True)
         if is_link(self.accounts):
             raise RuntimeError("The account directory must be local to T3 Voice.")
         self.active = self.signing_in = self.current = None
+        self.last_hang_up = 0
         self.transition = asyncio.Lock()
         view.accounts = names = self.available()
         try:
             saved = self.selected.read_text(encoding="utf-8")
-        except FileNotFoundError:
+        except (FileNotFoundError, UnicodeError):
             saved = ""
         view.account = saved if saved in names else (names[0] if names else "")
         self.settings = folder / "settings.json"
-        try:
-            saved = json.loads(self.settings.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            saved = {}
-        for name in view.settings:
-            if name in saved:
-                self.change(name, saved[name], save=False)
+        saved = read_json(self.settings)
+        self.check_mic = self.settings.exists() and (
+            not isinstance(saved, dict) or not isinstance(saved.get("mic", ""), str))
+        if isinstance(saved, dict):
+            for name in view.settings:
+                if name in saved:
+                    self.change(name, saved[name], save=False)
 
     def change(self, name, value, save=True):
         """Store one setting. Numbers snap to their step and range; voice and microphone apply on the next call."""
         view = self.view
         if name in SETTINGS:
             _, step, lowest, highest = SETTINGS[name]
-            value = min(highest, max(lowest, round(float(value) / step) * step))
+            try:
+                value = min(highest, max(lowest, round(float(value) / step) * step))
+            except (TypeError, ValueError, OverflowError):
+                return
         elif name not in ("voice", "mic", "appearance", "light", "dark", "sleep") or not isinstance(value, str):
             return
+        elif name == "appearance" and value not in ("system", "light", "dark"):
+            return
+        elif name == "sleep" and value not in ("on", "off"):
+            return
+        if save:
+            try:
+                write_json(self.settings, {**view.settings, name: value})
+            except OSError:
+                view.set(view.state, "Could not save your settings.")
+                return
         view.settings[name] = value
         if name == "sleep" and value == "off" and view.live and view.asleep:
             view.wake.set()
-        if save:
-            self.settings.write_text(json.dumps(view.settings), encoding="utf-8")
         view.push()
 
     def available(self):
@@ -699,13 +721,44 @@ class Calls:
 
     def save_account(self, name):
         self.view.account = name
-        self.selected.write_text(name, encoding="utf-8")
-        self.view.set(self.view.state)
+        try:
+            self.selected.write_text(name, encoding="utf-8")
+        except OSError:
+            self.view.set(self.view.state, "Could not save the selected account.")
+        else:
+            self.view.set(self.view.state)
+
+    async def talk_with_accounts(self, request):
+        """Try each signed-in account at most once, starting with the selected one."""
+        view = self.view
+        view.accounts = names = self.available()
+        if view.account not in names:
+            view.set("ended", "Add an account to start.")
+            return
+        start = names.index(view.account)
+        for index, name in enumerate(names[start:] + names[:start]):
+            if index:
+                previous = view.account
+                self.save_account(name)
+                view.set("connecting", f"{previous} hit its limit")
+                await asyncio.sleep(1)
+            try:
+                log("call started")
+                await talk(request, self.accounts / name, view)
+                return
+            except CodexLimit:
+                view.limited.add(name)
+                if index + 1 == len(names):
+                    raise
 
     async def run(self, request):
         view = self.view
         view.set("connecting")
         try:
+            if self.check_mic:
+                self.check_mic = False
+                view.set("ended", "Could not read settings. Check the microphone and call back.")
+                return
             if not re.fullmatch(r"[A-Za-z0-9:_-]+", request["thread"]):
                 raise ValueError("Invalid T3 thread.")
             info = await t3(request["cli"], "show", "--json", "--messages", "0", request["thread"])
@@ -713,36 +766,20 @@ class Calls:
             view.title = info["thread"]["title"]
             view.thread = request["thread"]
             link = self.selected.parent / "t3-link.json"
-            if not read_link(link, renew_before=600):
+            mode = await asyncio.to_thread(approved_mode, link)
+            if mode is None:
                 await copy_sign_in_code(request["cli"])
                 view.set("connecting", "Code copied: paste it in the browser.")
                 await link_t3(link)
-            request = {**request, "link": link}
-            first = view.account
-            if not first:
-                view.set("ended", "Add an account to start.")
-                return
+                mode = await asyncio.to_thread(approved_mode, link)
+            require_mode(mode, info["thread"].get("runtimeMode"))
             view.set("connecting")
-            log("call started")
-            try:
-                await talk(request, self.accounts / first, view)
-            except CodexLimit:
-                view.limited.add(first)
-                choices = self.available()
-                if len(choices) <= 1 or first not in choices:
-                    raise
-                next_account = choices[(choices.index(first) + 1) % len(choices)]
-                self.save_account(next_account)
-                view.set("connecting", f"{first} hit its limit")
-                await asyncio.sleep(1)
-                log("call started", reason="account switch")
-                await talk(request, self.accounts / next_account, view)
+            await self.talk_with_accounts({**request, "link": link, "mode": mode})
         except asyncio.CancelledError:
             log("call ended", reason="stopped")  # hang-up, call back, or a switch of thread or account
             raise
         except CodexLimit:
             log("call ended", reason="usage limit")
-            view.limited.add(view.account)
             view.set("ended", f"{view.account} hit its limit")
         except Exception as error:
             fallback = "Connection timed out. Try calling back." if isinstance(error, TimeoutError) else "Connection failed."
@@ -757,13 +794,17 @@ class Calls:
             await cancel_tasks(self.active)
 
     def dial(self, announce=False):
-        if not self.view.closed.is_set():
+        if self.current and not self.view.closed.is_set():
             self.active = asyncio.create_task(self.run({**self.current, "announce": announce}))
 
     async def hang_up(self, note=""):
+        # A thread switch may still be waiting for the next inbox poll.
+        self.last_hang_up = time_ns()
         async with self.transition:
-            self.view.set("ended", note)
-            await self.stop()
+            try:
+                self.view.set("ended", note)
+            finally:
+                await self.stop()
 
     async def call_back(self, announce=False):
         """Call the current thread. After a switch to another thread, the call says that thread's name."""
@@ -845,38 +886,41 @@ class Calls:
         view.push()
         try:
             view.threads = await asyncio.to_thread(recent_threads, self.selected.parent / "t3-link.json")
-        except (RuntimeError, OSError, KeyError):
+        except (RuntimeError, OSError, KeyError, TypeError, ValueError):
             view.threads = []
         view.push()
 
     def switch_thread(self, thread):
         """Move the call to another thread the way /voice does, so the switch announces the new thread."""
-        with NamedTemporaryFile(dir=self.inbox.parent, mode="w", encoding="utf-8", delete=False) as update:
-            json.dump(dict(thread=thread, cli=self.current["cli"], launch=time_ns()), update)
-        Path(update.name).replace(self.inbox)
+        write_json(self.inbox, dict(thread=thread, cli=self.cli, launch=time_ns()))
+
+    def next_launch(self):
+        try:
+            request = read_json(self.inbox)
+        except OSError:
+            return None  # The launcher may still be replacing the file.
+        match request:
+            case {"thread": str(thread), "launch": int(launch)}:
+                if launch > self.last_hang_up and launch != (self.current or {}).get("launch"):
+                    # The inbox selects a thread. Only the launching process chooses an executable.
+                    return dict(thread=thread, cli=self.cli, launch=launch)
+        return None
 
     async def watch(self, inbox):
-        self.inbox = inbox
         """Follow /voice launches until the popup closes."""
+        self.inbox = inbox
         media = asyncio.create_task(pause_media(self.view))
         try:
             while not self.view.closed.is_set():
-                try:
-                    request = json.loads(inbox.read_text(encoding="utf-8"))
-                except FileNotFoundError:
-                    request = None
-                if request and request["launch"] != (self.current or {}).get("launch"):
+                if request := self.next_launch():
                     moved = bool(self.current) and request["thread"] != self.current["thread"]
-                    switch = moved or not self.current or self.active.done()
+                    switch = moved or not self.active or self.active.done()
                     self.current = request
                     if switch:
                         await self.call_back(announce=moved)
                 await asyncio.sleep(.1)
         finally:
-            pending = [task for task in (self.active, self.signing_in, media) if task]
-            for task in pending:
-                task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+            await cancel_tasks(*(task for task in (self.active, self.signing_in, media) if task))
 
 
 WIDTH = 240
@@ -1019,13 +1063,12 @@ def popup(inbox):
     calls = Calls(view, inbox.parent)
     place = inbox.parent / "position.json"
     x, y = webview.screens[0].width - WIDTH - 20, 40
-    try:
-        saved_x, saved_y = json.loads(place.read_text(encoding="utf-8"))
+    position = read_json(place)
+    if isinstance(position, list) and len(position) == 2 and all(isinstance(n, int) for n in position):
+        saved_x, saved_y = position
         if any(screen.x <= saved_x < screen.x + screen.width - 40 and screen.y <= saved_y < screen.y + screen.height - 40
                for screen in webview.screens):
             x, y = saved_x, saved_y
-    except FileNotFoundError:
-        pass
     window = view.window = webview.create_window(
         "T3 Voice", str(Path(__file__).with_name("ui") / "popup.html"), js_api=Api(view, calls),
         width=WIDTH, height=120, x=x, y=y, min_size=(WIDTH, 40),
@@ -1041,7 +1084,7 @@ def popup(inbox):
     view.focus = Focus(window)
     window.events.before_show += lambda: restrict_popup(window, view)
     window.events.loaded += loaded
-    window.events.moved += lambda x, y: place.write_text(json.dumps([x, y]), encoding="utf-8")
+    window.events.moved += lambda x, y: write_json(place, [x, y])
     window.events.closed += lambda: setattr(view, "ready", False)
     worker = threading.Thread(target=loop.run_until_complete, args=(calls.watch(inbox),))
     worker.start()
@@ -1060,10 +1103,7 @@ if __name__ == "__main__":
     directory.mkdir(exist_ok=True)
     LOG = directory / "voice.log"
     inbox = directory / "thread.json"
-    cli = os.environ.get("T3CODE_CLI_PATH", str(Path.home() / ".t3/bin/t3.cmd"))
-    with NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8", delete=False) as update:
-        json.dump(dict(thread=args.thread, cli=cli, launch=time_ns()), update)
-    Path(update.name).replace(inbox)
+    write_json(inbox, dict(thread=args.thread, cli=t3_cli_path(), launch=time_ns()))
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
     kernel.CreateMutexW.restype = wintypes.HANDLE

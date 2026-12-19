@@ -20,7 +20,12 @@ from local_state import read_json, write_json
 
 
 AGENT_NOTE = "[Voice call via speech-to-text]\n\n"
+MODES = ("approval-required", "auto-accept-edits", "auto", "full-access")
 _link_lock = threading.Lock()
+
+
+class LinkDenied(RuntimeError):
+    """A missing or insufficient grant must stop the call, including local CLI sends."""
 
 
 def runtime_origin():
@@ -114,8 +119,11 @@ async def link_t3(path):
         raise RuntimeError("T3 restarted during sign-in. Call back to link again.")
     if not token.get("access_token") or not token.get("expires_in"):
         raise RuntimeError("T3 did not return a sign-in token.")
+    if "orchestration:operate" not in token.get("scope", "").split():
+        raise LinkDenied("T3 Voice needs permission to send messages. Call back to link again.")
     with _link_lock:
-        write_json(path, {"origin": origin, "token": token["access_token"], "expires": time() + token["expires_in"]})
+        write_json(path, {"origin": origin, "token": token["access_token"],
+                          "expires": time() + token["expires_in"], "can_send": True})
 
 
 def post_json(url, body, headers=None):
@@ -141,7 +149,7 @@ def mcp(path, tool, arguments, cancelled=None):
     """Call one tool on T3's MCP server through the T3 Voice link and return its result."""
     link = read_link(path)
     if not link:
-        raise RuntimeError("The T3 link expired. Call back to link again.")
+        raise LinkDenied("The T3 link expired. Call back to link again.")
     headers = {"Authorization": f"Bearer {link['token']}", "MCP-Protocol-Version": "2025-06-18"}
     url = f"{link['origin']}/mcp"
     try:
@@ -160,7 +168,9 @@ def mcp(path, tool, arguments, cancelled=None):
             with _link_lock:
                 if read_json(path) == link:
                     path.unlink(missing_ok=True)
-            raise RuntimeError("The T3 link expired. Call back to link again.") from None
+            raise LinkDenied("The T3 link expired. Call back to link again.") from None
+        if error.code == 403:
+            raise LinkDenied("T3 denied access to this thread.") from None
         raise
     response = result.get("result")
     if not isinstance(response, dict) or response.get("isError"):
@@ -178,18 +188,37 @@ async def steer(path, thread, text):
         cancelled.set()
 
 
+def approved_mode(path):
+    """The CLI has a separate local session. Apply the MCP client's ceiling before using it."""
+    link = read_link(path, renew_before=600)
+    if not link:
+        return None
+    mode = mcp(path, "orchestrator_capabilities", {})["runtimeMode"]
+    # T3 reports the same ceiling for read-only and supervised clients. Older links
+    # did not record whether the user also granted permission to send messages.
+    if mode == "approval-required" and not link.get("can_send"):
+        return None
+    return mode
+
+
+def require_mode(approved, requested):
+    if approved not in MODES or requested not in MODES or MODES.index(requested) > MODES.index(approved):
+        raise LinkDenied("The T3 link does not cover this thread's access mode.")
+
+
 def check_thread(result, thread):
     if result["thread"].get("threadId") != thread:
-        raise RuntimeError("T3 returned a different thread. Call the intended thread again.")
+        raise LinkDenied("T3 returned a different thread. Call the intended thread again.")
 
 
-def thread_messages(path, thread, after):
+def thread_messages(path, thread, after, mode):
     """Skip withdrawn items but stop before unfinished messages so they can be read later."""
     query = {"threadId": thread, "view": "messages", "limit": 1}
     if after is not None:
         query.update(afterPosition=after, limit=50, maxCharsPerItem=20000)
     read = mcp(path, "t3_thread_read", query)
     check_thread(read, thread)
+    require_mode(mode, read["thread"].get("runtimeMode"))
     if after is None:
         return [], max((item["position"] for item in read["items"]), default=-1)
     texts = []

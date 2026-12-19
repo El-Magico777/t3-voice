@@ -1,6 +1,7 @@
 """Exercise call transitions without a microphone, credentials or a running T3 server."""
 import asyncio
 from contextlib import asynccontextmanager
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,7 +19,8 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.calls = voice.Calls(self.view, Path(folder.name))
-        self.calls.current = {"thread": "example", "cli": "t3.cmd"}
+        self.calls.current = {"thread": "example", "cli": "t3.cmd", "mode": "full-access", "link": None}
+        self.enterContext(patch("voice.thread_messages", return_value=([], 0)))
         self.log = Path(folder.name) / "voice.log"
         self.enterContext(patch("voice.LOG", self.log))
 
@@ -37,6 +39,99 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         talk.assert_not_awaited()
         self.assertEqual(self.view.state, "ended")
         self.assertIn("thread", self.view.note.lower())
+
+    def test_bad_settings_do_not_hide_valid_preferences_or_break_the_popup(self):
+        settings = self.calls.settings
+        settings.write_text(json.dumps({"mic": "Desk", "idle": 9.2, "quiet": None, "wait": "NaN",
+                                        "appearance": "invalid"}), encoding="utf-8")
+        voice.Calls(self.view, settings.parent)
+        self.assertEqual(self.view.settings["mic"], "Desk")
+        self.assertEqual(self.view.settings["idle"], 9)
+        self.assertEqual(self.view.settings["quiet"], 3)
+        self.assertEqual(self.view.settings["appearance"], "system")
+
+    async def test_truncated_settings_never_auto_start_on_a_different_microphone(self):
+        settings = self.calls.settings
+        settings.write_text('{"mic":"Desk', encoding="utf-8")
+        calls = voice.Calls(self.view, settings.parent)
+        with patch("voice.t3"), patch("voice.talk") as talk, patch("voice.copy_sign_in_code"):
+            await calls.run(self.calls.current)
+        talk.assert_not_awaited()
+        self.assertEqual(self.view.state, "ended")
+        self.assertIn("microphone", self.view.note.lower())
+
+    async def test_unread_switch_before_hangup_does_not_restart_the_microphone(self):
+        inbox = self.calls.selected.parent / "thread.json"
+        self.calls.inbox = inbox
+        self.calls.cli = "trusted.cmd"
+        self.calls.switch_thread("other")
+        await self.calls.hang_up()
+        called = []
+
+        async def dial(request):
+            called.append((request["thread"], request["cli"]))
+
+        self.calls.run = dial
+        with patch("voice.pause_media", new_callable=AsyncMock):
+            watcher = asyncio.create_task(self.calls.watch(inbox))
+            try:
+                await asyncio.sleep(.2)
+                self.assertEqual(called, [])
+                inbox.write_text('{"thread":', encoding="utf-8")
+                await asyncio.sleep(.2)
+                inbox.write_text(json.dumps({"thread": "new", "launch": voice.time_ns(), "cli": "other.cmd"}),
+                                 encoding="utf-8")
+                for _ in range(20):
+                    if called:
+                        break
+                    await asyncio.sleep(.05)
+                self.assertEqual(called, [("new", "trusted.cmd")])
+            finally:
+                self.view.closed.set()
+                await watcher
+
+    async def test_two_limited_accounts_do_not_hide_the_third_account(self):
+        for name in ("One", "Two", "Three"):
+            home = self.calls.accounts / name
+            home.mkdir()
+            (home / "auth.json").write_text("{}", encoding="utf-8")
+        self.view.account = "Three"
+        self.view.accounts = self.calls.available()
+        tried = []
+
+        async def call(request, home, view):
+            tried.append(home.name)
+            if home.name != "One":
+                raise voice.CodexLimit()
+            view.set("listening")
+
+        found = {"thread": {"threadId": "example", "title": "Test", "runtimeMode": "full-access"}}
+        with patch("voice.t3", return_value=found), patch("voice.approved_mode", return_value="full-access"), \
+                patch("voice.talk", call), patch("asyncio.sleep", new_callable=AsyncMock):
+            await self.calls.run(self.calls.current)
+        self.assertEqual(tried, ["Three", "Two", "One"])
+        self.assertEqual(self.view.account, "One")
+        self.assertEqual(self.view.limited, {"Three", "Two"})
+
+    async def test_thread_above_the_approved_mode_never_opens_audio(self):
+        found = {"thread": {"threadId": "example", "title": "Test", "runtimeMode": "full-access"}}
+        with patch("voice.t3", return_value=found), patch("voice.approved_mode", return_value="auto"), \
+                patch.object(self.calls, "talk_with_accounts") as talk:
+            await self.calls.run(self.calls.current)
+        talk.assert_not_awaited()
+        self.assertIn("access mode", self.view.note)
+
+    async def test_revoked_link_prevents_the_local_cli_from_sending_speech(self):
+        incoming = asyncio.Queue()
+        incoming.put_nowait(("thread/realtime/transcript/delta", {"role": "user", "delta": "Private"}))
+        self.view.settings["quiet"] = .01
+        denied = voice.LinkDenied("Approval revoked")
+        with patch("voice.thread_messages", side_effect=denied), patch("voice.t3") as send, \
+                patch.object(voice.Link, "wake", new_callable=AsyncMock):
+            with self.assertRaisesRegex(voice.LinkDenied, "Approval revoked"):
+                await asyncio.wait_for(voice.conversation(Mock(event=incoming.get), "voice",
+                                       {**self.calls.current, "link": None}, self.view), 2)
+        send.assert_not_awaited()
 
     async def test_provider_error_details_stay_out_of_log_and_popup(self):
         codex = voice.Codex(Mock(stdout=asyncio.StreamReader(), wait=AsyncMock()))
@@ -227,7 +322,7 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         reading, release = threading.Event(), threading.Event()
         finish = asyncio.Event()
 
-        def messages(path, thread, position):
+        def messages(path, thread, position, mode):
             if position is None:
                 return [], 0
             reading.set()
@@ -290,7 +385,7 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         thread = ["Old message."]  # the agent's messages, oldest first
         finished = asyncio.Event()
 
-        def thread_messages(path, thread_id, after):
+        def thread_messages(path, thread_id, after, mode):
             return ([], len(thread)) if after is None else (thread[after:], len(thread))
 
         async def rpc(method, params):
