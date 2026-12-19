@@ -5,6 +5,7 @@ from contextlib import suppress
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from itertools import count
 import json
 import math
 import os
@@ -22,6 +23,7 @@ from local_state import VoiceError, read_json, write_json
 
 
 AGENT_NOTE = "[Voice call via speech-to-text]\n\n"
+THREAD_ID = re.compile(r"[A-Za-z0-9:_-]+")
 MODES = ("approval-required", "auto-accept-edits", "auto", "full-access")
 _link_lock = threading.Lock()
 
@@ -200,8 +202,8 @@ def send_screenshot(call, origin, arguments, image, still_current):
                 call("t3_attachment_discard", {"attachmentId": attachment_id})
 
 
-def mcp(path, tool, arguments, *, still_current=None, image=None):
-    """Call T3 through the local T3 Voice link and return its structured result."""
+def _mcp_session(path, still_current=None):
+    """Share a handshake within one operation. Recheck the approved link on every request."""
     link = read_link(path)
     if not link or link.get("can_send") is False:
         raise LinkDenied("The T3 link expired or is read-only. Call back to link again.")
@@ -216,47 +218,53 @@ def mcp(path, tool, arguments, *, still_current=None, image=None):
 
     headers = {"Authorization": f"Bearer {link['token']}", "MCP-Protocol-Version": "2025-06-18"}
     url = f"{link['origin']}/mcp"
-    request_id = 1
+    request_ids = count(2)
 
-    def call(name, params):
-        nonlocal request_id
+    def post(body):
+        try:
+            return post_json(url, body, headers)
+        except urllib.error.HTTPError as error:
+            if error.code == 401:
+                with _link_lock:
+                    if read_json(path) == link:
+                        path.unlink(missing_ok=True)
+                raise LinkDenied("The T3 link expired. Call back to link again.") from None
+            if error.code == 403:
+                raise LinkDenied("T3 denied access to this thread.") from None
+            raise
+        except http.client.HTTPException:
+            raise VoiceError("The connection to T3 was interrupted.") from None
+
+    def call(name, params, *, image=None):
+        if image is not None:
+            if name != "t3_thread_send_attachments" or not still_current:
+                raise ImageUploadError
+            return send_screenshot(call, link["origin"], params, image, current)
         # A cancelled coroutine cannot interrupt a worker in the handshake or upload.
         if name == "t3_attachment_discard":
             check_link()
         elif not current():
             return None
-        request_id += 1
-        result = post_json(url, {"jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": {
-            "name": name, "arguments": params}}, headers)
+        result = post({"jsonrpc": "2.0", "id": next(request_ids), "method": "tools/call", "params": {
+            "name": name, "arguments": params}})
         response = result.get("result")
         if "error" in result or not isinstance(response, dict) or response.get("isError"):
             raise VoiceError(f"T3 could not run {name}.")
         return response.get("structuredContent")
 
-    try:
-        started = post_json(url, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t3-voice", "version": "0.1.0"}}},
-            headers)
-        if "_session" in started:
-            headers["Mcp-Session-Id"] = started["_session"]
-        check_link()
-        post_json(url, {"jsonrpc": "2.0", "method": "notifications/initialized"}, headers)
-        if image is not None:
-            if tool != "t3_thread_send_attachments" or not still_current:
-                raise ImageUploadError
-            return send_screenshot(call, link["origin"], arguments, image, current)
-        return call(tool, arguments)
-    except urllib.error.HTTPError as error:
-        if error.code == 401:
-            with _link_lock:
-                if read_json(path) == link:
-                    path.unlink(missing_ok=True)
-            raise LinkDenied("The T3 link expired. Call back to link again.") from None
-        if error.code == 403:
-            raise LinkDenied("T3 denied access to this thread.") from None
-        raise
-    except http.client.HTTPException:
-        raise VoiceError("The connection to T3 was interrupted.") from None
+    started = post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t3-voice", "version": "0.1.0"}}})
+    if "_session" in started:
+        headers["Mcp-Session-Id"] = started["_session"]
+    check_link()
+    post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    return call
+
+
+def mcp(path, tool, arguments, *, still_current=None, image=None):
+    """Call T3 through the local T3 Voice link and return its structured result."""
+    call = _mcp_session(path, still_current)
+    return call(tool, arguments, image=image)
 
 
 def approved_mode(path):
@@ -282,11 +290,85 @@ def check_thread(result, thread):
         raise LinkDenied("T3 returned a different thread. Call the intended thread again.")
 
 
-def recent_threads(path):
-    """Unsettled top-level threads across projects, newest first, with their project's name."""
-    projects = {project["id"]: project["title"] for project in mcp(path, "t3_project_list", {"limit": 200})["projects"]}
-    threads = mcp(path, "t3_thread_list", {"allProjects": True, "includeSubagents": False, "settled": False, "limit": 15})
-    return [dict(id=thread["threadId"], title=thread["title"], project=projects.get(thread["projectId"], ""),
-                 working=thread["status"] in ("preparing", "queued", "starting", "running", "waiting"),
-                 updated=thread["updatedAt"])
-            for thread in threads["threads"]]
+def _is_picker_target(thread):
+    return (isinstance(thread, dict)
+            and all(isinstance(thread.get(field), str) for field in ("threadId", "projectId", "title", "updatedAt", "status"))
+            and THREAD_ID.fullmatch(thread["threadId"])
+            and thread.get("relationshipToParent") != "subagent"
+            and not (thread.get("settled") or thread.get("archived") or thread.get("readOnly")))
+
+
+async def recent_threads(path, current):
+    """Keep T3's order for the 15 recent threads, with each one's open side chats underneath."""
+    call = await asyncio.to_thread(_mcp_session, path)
+    projects = await asyncio.to_thread(call, "t3_project_list", {"limit": 200})
+    names = {p["id"]: p["title"] for p in projects["projects"]}
+    query = {"allProjects": True, "includeSubagents": False, "settled": False, "limit": 15}
+    page = await asyncio.to_thread(call, "t3_thread_list", query)
+    roots = {t["threadId"]: t for t in page["threads"] if _is_picker_target(t)}
+
+    def row(thread, parent=None):
+        return dict(id=thread["threadId"], title=thread["title"], project=names.get(thread["projectId"], ""),
+                    working=thread["status"] in ("preparing", "queued", "starting", "running", "waiting"),
+                    updated=thread["updatedAt"], parentId=parent)
+
+    # T3 hides side chats even with includeSubagents. Transfers also point to ordinary
+    # forks, agents and deleted threads, so verify each target before offering it.
+    slots = asyncio.Semaphore(4)
+    children = {}
+
+    async def lookup(tool, **args):
+        async with slots:
+            try:
+                result = await asyncio.to_thread(call, tool, args)
+                return result if isinstance(result, dict) else {}
+            except (OSError, RuntimeError, KeyError, TypeError, ValueError):
+                return {}  # One unavailable relationship must not hide the rest of the picker.
+
+    async def load_side_chat(key, source):
+        # A page before position zero returns metadata without reading any messages.
+        info = await lookup("t3_thread_read", threadId=key, beforePosition=0, limit=1)
+        thread = info.get("thread")
+        if not _is_picker_target(thread) or thread["threadId"] != key or thread.get("relationshipToParent") != "fork":
+            return
+        parent = thread.get("parentThreadId")
+        if not isinstance(parent, str) or not parent or parent == key or (source and parent != source):
+            return
+        if parent in roots and thread["projectId"] != roots[parent]["projectId"]:
+            return
+        if page.get("nextCursor") is not None:
+            # An ordinary fork can be outside the first page. It must remain a top-level thread.
+            matches = await lookup("t3_thread_list", projectId=thread["projectId"], titleContains=thread["title"][:120],
+                                   includeSubagents=False, settled=False, limit=100)
+            if not isinstance(matches.get("threads"), list) or matches.get("nextCursor") is not None:
+                return
+            if any(not isinstance(t, dict) or t.get("threadId") == key for t in matches["threads"]):
+                return
+        children[key] = row(thread, parent)
+
+    async def discover(parent):
+        result = await lookup("t3_thread_transfer", threadId=parent, action="status")
+        if not isinstance(result.get("transfers"), list):
+            return
+        ids = {t["targetThreadId"] for t in result["transfers"]
+               if isinstance(t, dict) and t.get("sourceThreadId") == parent and isinstance(t.get("targetThreadId"), str)}
+        await asyncio.gather(*(load_side_chat(key, parent) for key in ids
+                               if key not in roots and key != current and THREAD_ID.fullmatch(key)))
+
+    # Prioritize the selected chat even if its parent is outside the list. Slow
+    # optional lookups must not keep the main threads out of reach.
+    with suppress(TimeoutError):
+        async with asyncio.timeout(3):
+            tasks = []
+            if current and current not in roots:
+                tasks.append(load_side_chat(current, None))
+            tasks.extend(discover(key) for key in roots)
+            await asyncio.gather(*tasks)
+
+    ordered = sorted(children.values(), key=lambda child: (child["updated"], child["id"]), reverse=True)
+    rows = []
+    for key, thread in roots.items():
+        rows.append(row(thread))
+        rows.extend(child for child in ordered if child["parentId"] == key)
+    rows.extend(child for child in ordered if child["parentId"] not in roots)
+    return rows

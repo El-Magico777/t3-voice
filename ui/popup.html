@@ -103,6 +103,8 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
 .threads .group{font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);padding:6px 8px 2px}
 .threads .empty{color:var(--muted);padding:6px 8px}
 .threads button{width:100%;display:flex;align-items:center;gap:6px;padding:5px 8px;text-align:left}
+.threads button.side-chat{padding-left:20px}
+.threads .side-chat svg{width:13px;height:13px;color:var(--muted)}
 .threads button:hover,.choices button:hover,.pick:hover:not(:disabled),.tabs button:hover{background:var(--control)}
 .threads button.on,.choices button.on{color:var(--link)}
 .threads .name{flex:1;min-width:0}
@@ -1135,6 +1137,7 @@ function renderThreads() {
   const empty = text => { const line = document.createElement('div'); line.className = 'empty'; line.textContent = text; list.append(line); };
   if (S.threads == null) empty('Loading threads…');
   else if (!S.threads.length) empty(S.threadError || 'No open threads found.');
+  const byId = new Map((S.threads || []).map(thread => [thread.id, thread]));
   let project;
   for (const thread of S.threads || []) {
     if (thread.project !== project) {
@@ -1146,10 +1149,23 @@ function renderThreads() {
     }
     const item = document.createElement('button');
     item.classList.toggle('on', thread.id === S.thread);
+    if (thread.id === S.thread) item.setAttribute('aria-current', 'true');
+    if (thread.parentId) {
+      const parent = byId.get(thread.parentId);
+      if (parent) {
+        item.classList.add('side-chat');
+        item.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v7a4 4 0 0 0 4 4h12m-5-5 5 5-5 5"/></svg>';
+      } else {
+        item.append(element('small', '', 'Side chat'));
+      }
+      item.title = (parent ? `Side chat of ${parent.title}` : 'Side chat') + ' · ' + thread.title;
+      item.setAttribute('aria-label', item.title);
+    }
     if (thread.working) item.insertAdjacentHTML('beforeend', '<span class="dot"></span>');
     const name = document.createElement('span');
     name.className = 'name';
-    name.textContent = name.title = thread.title;
+    name.textContent = thread.title;
+    name.title = item.title || thread.title;
     const time = document.createElement('small');
     time.textContent = ago(thread.updated);
     item.append(name, time);
@@ -1170,6 +1186,7 @@ function openThreads() {
   closeSettings();
   $('threads').hidden = false;
   $('pick-thread').setAttribute('aria-expanded', 'true');
+  S.threads = null;
   lastThreads = '';
   renderThreads();
   api().list_threads();

@@ -56,7 +56,8 @@ For the action alone, clone the repository and run `uv sync --locked` in its fol
 - **While T3 works**, the microphone can stay open. Look for **Received by T3** or **Queued in T3**. Speak again to steer the running task. If receipt is uncertain, check the thread before repeating yourself.
 - **When T3 asks**, speak your answer or pick a choice. Voice input pauses for approvals, secrets and requests that cannot safely be answered here. Respond in T3 and leave the call open.
 - **When T3 replies**, start speaking or use **Stop audio** to interrupt. **Replay** uses the last answer in this call. Long replies get a short extract. **Open T3** takes you to the original. After **Wait for T3**, the popup marks the answer as slow and keeps following it while the call remains open. The quiet hang-up timer applies again.
-- **Switch threads** by clicking the title and picking a thread, or by running `/voice` in another thread. A switch ends the old voice session. An earlier answer stays in its own thread.
+- **Switch threads** by clicking the title or running `/voice` in another thread. A switch ends the old voice session. An earlier answer stays in its own thread.
+- **Call a side chat** by selecting its indented row under one of the 15 most recent open threads. If the parent is missing, run `/voice` in the side chat. The picker will label the selected chat **Side chat**.
 - **Hang up** with the red button. T3 keeps working. [**Call back**](images/hung-up.png) starts a fresh call to the same thread. Close the popup with ✕.
 - The popup stays on top and reopens where you left it. It can take focus when you edit a field. Windows media players that the call paused resume after hang-up.
 
