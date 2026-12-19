@@ -25,7 +25,7 @@ from local_state import VoiceError, log, read_json, write_json
 from popup import SETTINGS, View, show_popup
 from spending import Spending
 from t3_call import ThreadCall
-from t3_link import AGENT_NOTE, approved_mode, check_thread, link_t3, mcp, recent_threads, require_mode
+from t3_link import AGENT_NOTE, THREAD_ID, approved_mode, check_thread, link_t3, mcp, recent_threads, require_mode
 from voice_cli import (CodexLimit, cancel_tasks, child_env, copy_sign_in_code, login, open_codex,
                        sample_audio, sample_url, show_thread)
 
@@ -341,6 +341,7 @@ class Calls:
         if is_link(self.accounts):
             raise VoiceError("The account directory must be local to T3 Voice.")
         self.active = self.signing_in = self.sample = self.current = None
+        self.thread_loader = None
         view.spending = Spending(folder / "usage.json")
         self.last_hang_up = 0
         self.transition = asyncio.Lock()
@@ -577,7 +578,7 @@ class Calls:
                 self.check_mic = False
                 view.set("ended", "Could not read settings. Check the microphone and call back.")
                 return
-            if not re.fullmatch(r"[A-Za-z0-9:_-]+", request["thread"]):
+            if not THREAD_ID.fullmatch(request["thread"]):
                 raise VoiceError("Invalid T3 thread.")
             info = await show_thread(request["cli"], request["thread"])
             check_thread(info, request["thread"])
@@ -736,15 +737,20 @@ class Calls:
 
     async def load_threads(self):
         view = self.view
+        if self.thread_loader:
+            self.thread_loader.cancel()
         view.threads = None
         view.thread_error = ""
         view.push()
+        loader = self.thread_loader = asyncio.create_task(recent_threads(self.selected.parent / "t3-link.json", view.thread))
         try:
-            view.threads = await asyncio.to_thread(recent_threads, self.selected.parent / "t3-link.json")
+            threads, error = await loader, ""
         except (RuntimeError, OSError, KeyError, TypeError, ValueError):
-            view.threads = []
-            view.thread_error = "Could not load threads. Check T3 and try again."
-        view.push()
+            threads, error = [], "Could not load threads. Check T3 and try again."
+        if self.thread_loader is loader:
+            self.thread_loader = None
+            view.threads, view.thread_error = threads, error
+            view.push()
 
     def switch_thread(self, thread):
         """Move the call to another thread the way /voice does, so the switch announces the new thread."""
@@ -784,7 +790,8 @@ class Calls:
                         await self.call_back(announce=moved)
                 await asyncio.sleep(.1)
         finally:
-            await cancel_tasks(*(task for task in (self.active, self.signing_in, self.sample, media, hotkeys) if task))
+            tasks = (self.active, self.signing_in, self.sample, self.thread_loader, media, hotkeys)
+            await cancel_tasks(*(task for task in tasks if task))
 
 
 def popup(inbox):

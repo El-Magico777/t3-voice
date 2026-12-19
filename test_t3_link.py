@@ -196,6 +196,29 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
                 t3_link.mcp(self.path, "t3_thread_list", {})
         self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), new_link)
 
+    async def test_picker_does_not_look_up_a_private_target_after_the_link_changes(self):
+        requests = []
+
+        def post(url, body, headers):
+            if body["method"] != "tools/call":
+                return {}
+            name = body["params"]["name"]
+            requests.append(name)
+            if name == "t3_project_list":
+                data = {"projects": []}
+            elif name == "t3_thread_list":
+                data = {"threads": [dict(Thread().details, updatedAt="2026-01-02T00:00:00Z")]}
+            elif name == "t3_thread_transfer":
+                self.save({**self.link, "token": "replacement"})
+                data = {"transfers": [{"sourceThreadId": "a", "targetThreadId": "private"}]}
+            else:
+                self.fail("A target from the old link was sent after the grant changed.")
+            return {"result": {"structuredContent": data}}
+
+        with patch("t3_link.post_json", post):
+            await t3_link.recent_threads(self.path, "a")
+        self.assertIn("t3_thread_transfer", requests)
+
     async def test_revocation_after_a_draft_blocks_the_send_without_a_cli_fallback(self):
         server = Thread()
         tools = []

@@ -58,6 +58,81 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.calls.switch_thread("other")
         self.assertIn("still selected", self.view.note)
 
+    async def test_picker_indents_only_open_side_chats_under_their_own_parent(self):
+        def thread(key, day, **fields):
+            return dict(threadId=key, projectId="p", title=key, updatedAt=f"2026-01-{day:02}T00:00:00Z",
+                        status="completed", settled=False, archived=False, **fields)
+
+        def fork(key, day, parent="main"):
+            return thread(key, day, relationshipToParent="fork", parentThreadId=parent)
+
+        roots = [thread("main", 5), thread("other", 4), fork("ordinary", 3)]
+        targets = {
+            "older": fork("older", 1), "newer": dict(fork("newer", 7), status="running"),
+            "agent": thread("agent", 8, relationshipToParent="subagent", parentThreadId="main"),
+            "closed": dict(fork("closed", 6), settled=True), "locked": dict(fork("locked", 6), readOnly=True),
+            "archived": dict(fork("archived", 6), archived=True), "wrong": fork("wrong", 6, "elsewhere"),
+            "copy": fork("different", 6), "foreign": dict(fork("foreign", 6), projectId="another"),
+            "orphan": fork("orphan", 8, "missing"), "off-page": fork("off-page", 1),
+            "incomplete": {"threadId": "incomplete", "relationshipToParent": "fork", "parentThreadId": "main"},
+        }
+
+        def lookup(tool, args):
+            if tool == "t3_project_list":
+                return {"projects": [{"id": "p", "title": "Project"}]}
+            if tool == "t3_thread_list":
+                if args.get("projectId") == "p":
+                    return {"threads": [targets["off-page"]], "nextCursor": None}
+                return {"threads": roots, "nextCursor": len(roots)}
+            if tool == "t3_thread_transfer":
+                self.assertEqual(args["action"], "status")
+                if args["threadId"] == "other":
+                    raise OSError("Unreachable")
+                ids = [*targets, "older", "ordinary", "main", "deleted"] if args["threadId"] == "main" else []
+                return {"transfers": [dict(sourceThreadId="main", targetThreadId=key, status="consumed")
+                                      for key in ids]}
+            self.assertEqual(tool, "t3_thread_read")
+            self.assertEqual(args["beforePosition"], 0)  # Do not retrieve messages or acknowledge agent results.
+            if args["threadId"] == "deleted":
+                raise RuntimeError("Thread is gone")
+            return {"thread": targets[args["threadId"]]}
+
+        self.view.thread = "newer"
+        with patch("t3_link._mcp_session", return_value=lookup):
+            await self.calls.load_threads()
+            rows = self.view.threads
+            self.assertEqual([row["id"] for row in rows], ["main", "newer", "older", "other", "ordinary"])
+            self.assertEqual([row.get("parentId") for row in rows], [None, "main", "main", None, None])
+            self.assertEqual((rows[1]["project"], rows[1]["working"], self.view.thread), ("Project", True, "newer"))
+            self.view.thread = "orphan"
+            await self.calls.load_threads()
+            self.assertEqual([(row["id"], row.get("parentId")) for row in self.view.threads if row["id"] == "orphan"],
+                             [("orphan", "missing")])
+
+    async def test_reopening_picker_keeps_the_latest_selection_and_results(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def load(path, current):
+            if current == "old":
+                started.set()
+                await release.wait()
+            return [{"id": current}]
+
+        with patch("voice.recent_threads", load):
+            self.view.thread = "old"
+            previous = asyncio.create_task(self.calls.load_threads())
+            await asyncio.wait_for(started.wait(), 2)
+            self.view.thread = "new"
+            await self.calls.load_threads()
+            release.set()
+            try:
+                await previous
+            except asyncio.CancelledError:
+                pass
+            self.assertEqual(self.view.threads, [{"id": "new"}])
+            self.assertEqual(self.view.thread, "new")
+
     async def test_wrong_thread_is_rejected_before_authorization_or_capture(self):
         found = {"thread": {"threadId": "other", "title": "Another thread"}}
         with patch("voice.show_thread", return_value=found), patch("voice.copy_sign_in_code") as copy, \
