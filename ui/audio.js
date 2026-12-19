@@ -289,19 +289,19 @@ function rest() {
 }
 async function accept(sdp) {
   const events = channel;
-  const live = liveChannel?.channel === events;
+  const live = liveChannel?.channel === events ? liveChannel : null;
   await peer.setRemoteDescription({type: 'answer', sdp});
   if (events !== channel || stopping) return;
   if (events.readyState !== 'open') {
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(Error('Voice connection timed out.')), 20000);
-      events.onopen = () => { clearTimeout(timer); resolve(); };
-      events.onclose = () => {
-        clearTimeout(timer);
-        if (live) resolve(); // attachLive forwards the reason, including during setup.
-        else reject(Error('Voice disconnected.'));
-      };
+      const finish = () => { clearTimeout(timer); resolve(); };
+      events.onopen = finish;
+      // ICE can fail without a channel close event. attachLive forwards the reason in order.
+      if (live) live.stopWaiting = finish;
+      else events.onclose = () => { clearTimeout(timer); reject(Error('Voice disconnected.')); };
     });
+    if (live) live.stopWaiting = null;
   }
   if (events !== channel || stopping) return;
   events.onclose = live ? null : () => { if (events === channel && !stopping) audioFailed(); };
@@ -316,6 +316,7 @@ async function microphones() {
 // Release capture immediately. Leave the data channel up until the final usage report arrives.
 function stopCapture() {
   stopping = true;
+  liveChannel?.stopWaiting?.();
   stopTests();
   setMic(false, true);
   input?.getTracks().forEach(track => track.stop());

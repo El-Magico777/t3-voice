@@ -789,7 +789,7 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.server.sent)
         self.assertEqual(self.post.call_count, 2)  # Create once, then hang up the unconfirmed session.
 
-    async def test_paid_sample_does_not_wait_for_channel_open_after_disconnection(self):
+    async def test_api_call_and_sample_do_not_wait_for_channel_open_after_disconnection(self):
         self.simulate_api()
         js = self.view.js
 
@@ -804,8 +804,39 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("disconnected", self.view.voice_note)
         self.assertFalse(self.view.previewing)
         self.assertIsNone(self.view.api)
+        await self.calls.call_back()
+        await asyncio.wait_for(self.calls.active, 1)
+        self.assertIn("GPT-Live disconnected", self.view.note)
+        self.assertIsNone(self.view.api)
+        self.assertEqual(self.view.state, "ended")
+
+    async def test_stopped_paid_sample_reports_unconfirmed_usage(self):
+        self.simulate_api()
+        js = self.view.js
+
+        async def unconfirmed(code):
+            if code.startswith("sendLive(") and '"session.close"' in code:
+                self.emit("local.disconnected")
+                return
+            return await js(code)
+
+        self.view.js = unconfirmed
+        sample = asyncio.create_task(self.calls.preview("api", "marin"))
+        await self.until(lambda: "resumeOutput()" in self.js_calls)
+        self.bridge.stop_preview()
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(sample, 1)
+        self.assertIn("Final usage unconfirmed", self.view.voice_note)
+        self.assertFalse(self.view.previewing)
+        self.assertIsNone(self.view.api)
 
     async def test_changing_provider_waits_for_final_usage_and_keeps_unconfirmed_warning(self):
+        await self.check_provider_during_close(switch=False)
+
+    async def test_thread_switch_blocks_provider_change_from_selection_through_cleanup(self):
+        await self.check_provider_during_close(switch=True)
+
+    async def check_provider_during_close(self, *, switch):
         self.simulate_api()
         closing, release = asyncio.Event(), asyncio.Event()
         js = self.view.js
@@ -821,16 +852,33 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.view.js = pause_close
         await self.calls.call_back()
         await self.until(lambda: self.view.state == "listening")
-        stop = asyncio.create_task(self.calls.hang_up())
+        if switch:
+            self.calls.inbox = self.folder / "thread.json"
+            self.calls.switch_thread("other")
+            self.calls.change("provider", "chatgpt")
+            self.assertEqual(self.view.provider, "api")
+            self.assertTrue(self.view.closing)
+            await self.calls.test_microphone(self.view.call_id, 1)
+            self.assertFalse(any(code.startswith("openTest(") for code in self.js_calls))
+            await asyncio.wait_for(self.calls.preview("api", "marin"), 1)
+            self.post.assert_called_once()
+            self.calls.current = self.calls.next_launch()
+            self.assertEqual(self.calls.current["thread"], "other")
+            self.calls.dial = Mock()  # Stop before opening a second paid session.
+            stop = asyncio.create_task(self.calls.call_back(announce=True))
+        else:
+            stop = asyncio.create_task(self.calls.hang_up())
         try:
             await asyncio.wait_for(closing.wait(), 1)
             self.assertEqual(self.view.state, "ended")
+            self.assertTrue(self.view.closing)
             self.calls.change("provider", "chatgpt")
             self.assertEqual(self.view.provider, "api")
             self.assertEqual(json.loads(self.calls.settings.read_text())["provider"], "api")
         finally:
             release.set()
             await stop
+        self.assertFalse(self.view.closing)
         self.assertIn("Final usage unconfirmed", self.view.note)
         self.calls.change("provider", "chatgpt")
         self.assertEqual(self.view.provider, "chatgpt")
@@ -981,6 +1029,7 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         release.set()
         await asyncio.gather(sample, return_exceptions=True)
         self.assertEqual(sum("session.close" in s for s in self.js_calls), 1)
+        self.assertFalse(self.view.voice_note)
         self.assertEqual(self.post.call_count, 1)
         self.assertEqual(self.view.spending.snapshot(self.view.settings)["month"], .0125)
         self.assertIsNone(self.view.api)

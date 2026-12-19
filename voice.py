@@ -235,11 +235,6 @@ async def direct(view, *, request=None, preview=None):
             view.push()
             await asyncio.sleep(1)
 
-    async def sample_events():
-        # Samples have no Conversation worker. Observe failures during setup and playback.
-        while True:
-            await audio.event()
-
     async def connected(answer):
         await view.js(f"accept({json.dumps(answer)})")
         await view.js("resumeOutput()")
@@ -277,11 +272,8 @@ async def direct(view, *, request=None, preview=None):
         metered = True
         async with asyncio.timeout(20):
             answer = await audio.start(offer)
-        if preview:
-            async with asyncio.timeout(SAMPLE_TIMEOUT):
-                await run_together(monitor(), connected(answer), sample_events())
-        else:
-            await run_together(monitor(), connected(answer))
+        async with asyncio.timeout(SAMPLE_TIMEOUT if preview else None):
+            await run_together(monitor(), connected(answer), audio.wait_for_failure())
     finally:
         # A second stop or window close must not interrupt the provider shutdown and final metering.
         cleanup = asyncio.create_task(finish())
@@ -381,7 +373,7 @@ class Calls:
         elif not isinstance(value, str) or name not in view.settings:
             return
         elif name == "provider":
-            if value not in ("chatgpt", "api") or (save and (view.state != "ended" or view.previewing or view.closing)):
+            if value not in ("chatgpt", "api") or (save and not view.audio_idle):
                 return
         elif name == "api_voice":
             if value not in VOICES:
@@ -430,7 +422,7 @@ class Calls:
 
     async def key(self, remove=False):
         view = self.view
-        if view.state != "ended" or view.previewing or view.provider != "api" or self.transition.locked():
+        if not view.audio_idle or view.provider != "api" or self.transition.locked():
             return
         async with self.transition:
             try:
@@ -471,7 +463,7 @@ class Calls:
 
     async def preview(self, provider, choice):
         view = self.view
-        if view.state != "ended" or view.previewing or provider != view.provider or self.transition.locked():
+        if not view.audio_idle or provider != view.provider or self.transition.locked():
             return
         view.voice_note = "Loading sample…"
         view.previewing = True
@@ -492,7 +484,7 @@ class Calls:
             else:
                 view.voice_note = "No sample available."
         except asyncio.CancelledError:
-            view.voice_note = ""
+            view.voice_note = view.usage_note if provider == "api" else ""
             raise
         except TimeoutError:
             if provider == "api":
@@ -508,7 +500,7 @@ class Calls:
 
     async def test_microphone(self, call_id, test_id):
         view = self.view
-        if (view.call_id != call_id or view.state != "ended" or view.previewing or self.transition.locked()
+        if (view.call_id != call_id or not view.audio_idle or self.transition.locked()
                 or not isinstance(test_id, int)):
             return
         async with self.transition:
@@ -625,6 +617,7 @@ class Calls:
 
         finally:
             view.reset_call()
+            view.closing = False
             if view.usage_note:
                 view.note = " ".join(filter(None, (view.note, view.usage_note)))
             view.push()
@@ -758,6 +751,7 @@ class Calls:
         try:
             write_json(self.inbox, dict(thread=thread, cli=self.cli, launch=time_ns()))
             if self.view.session and thread != self.view.thread:
+                self.view.closing = True
                 self.view.set("ended", "Switching threads…")
                 self.view.session.discard()
         except OSError:
@@ -784,7 +778,7 @@ class Calls:
             while not self.view.closed.is_set():
                 if request := self.next_launch():
                     moved = bool(self.current) and request["thread"] != self.current["thread"]
-                    switch = moved or not self.active or self.active.done()
+                    switch = moved or self.view.closing or not self.active or self.active.done()
                     self.current = request
                     if switch:
                         await self.call_back(announce=moved)

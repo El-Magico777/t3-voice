@@ -122,6 +122,7 @@ class Live:
         self.finalized = False
         self.uncertain = False
         self._started, self._closed = asyncio.Event(), asyncio.Event()
+        self._failed = asyncio.Event()
         self._events = asyncio.Queue()
         self._error = None
         self._lock = Lock()
@@ -227,8 +228,14 @@ class Live:
     def _fail(self, message):
         if not self._error:
             self._error = message
+            self._failed.set()
             self._started.set()
             self._events.put_nowait(None)
+
+    async def wait_for_failure(self):
+        """Report a transport failure even while WebRTC setup is waiting for the channel."""
+        await self._failed.wait()
+        raise VoiceError(self._error)
 
     def commit(self):
         self._delegation = self._candidate

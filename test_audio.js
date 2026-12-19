@@ -227,6 +227,31 @@ test('GPT-Live releases capture immediately and delivers queued terminal events 
   }
 });
 
+test('GPT-Live peer failure ends setup even when the channel never opens or closes', async () => {
+  const {context, devices, events} = popup();
+  const source = track('desk');
+  devices.getUserMedia = async () => stream(source);
+  context.window = {pywebview: {api: {live_event: (_, event) => events.push(event.type)}}};
+  await context.start(false, 'desk');
+  await context.connect('call');
+  const peer = vm.runInContext('peer', context);
+  peer.channel.readyState = 'connecting';
+  let finished = false;
+  const opening = context.accept('answer').then(() => { finished = true; });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    peer.connectionState = 'failed';
+    peer.dispatchEvent(new Event('connectionstatechange'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(source.readyState, 'ended');
+    assert.deepEqual(events, ['local.disconnected']);
+    assert.ok(finished);
+  } finally {
+    context.hangUp();
+    await opening;
+  }
+});
+
 test('a paid sample uses a silent track and never requests microphone access', async () => {
   const {context, devices, events, sent} = popup();
   devices.getUserMedia = () => assert.fail('Unexpected capture');

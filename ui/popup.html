@@ -411,6 +411,7 @@ applyTheme();
 const pad = n => String(n).padStart(2, '0');
 const money = n => '$' + Number(n || 0).toFixed(n > 0 && n < 0.1 ? 3 : 2);
 const active = () => S.state !== 'ended';
+const audioIdle = () => !active() && !S.previewing && !S.closing;
 const holdToTalk = () => S.settings.ptt === 'on' || !!S.picture?.pointed;
 const pointUnavailable = () => S.hotkey_error?.includes('Ctrl+Alt+P');
 const usingApi = () => (active() ? S.provider : S.settings.provider) === 'api';
@@ -780,7 +781,7 @@ function stopTests() {
   testNote = '';
 }
 async function testMic() {
-  if (active() || S.previewing) return;
+  if (!audioIdle()) return;
   if (micTest) {
     stopTests();
     return renderSettings(true);
@@ -793,7 +794,7 @@ async function testMic() {
 // Python grants permission only for this explicit test while the call is ended.
 async function openTest(id, name) {
   const test = micTest;
-  const current = () => test && micTest === test && test.id === id && !active() && !S.previewing;
+  const current = () => test && micTest === test && test.id === id && audioIdle();
   if (!current()) return;
   try {
     await test.context.resume();
@@ -855,7 +856,7 @@ function soundSettings(panel) {
     panel.append(hint('Hang up for a local microphone test and voice samples.'));
   } else {
     const test = action(micTest ? 'Stop test' : 'Test microphone', testMic, 'link');
-    test.disabled = S.previewing;
+    test.disabled = !audioIdle();
     const meter = element('div', 'bar');
     meter.id = 'mic-level';
     meter.append(document.createElement('i'));
@@ -880,7 +881,7 @@ function soundSettings(panel) {
     }
   }, S.previewing || !voices.length));
   const controls = group();
-  if (selected?.sample && !active() && !S.previewing) {
+  if (selected?.sample && audioIdle()) {
     const preview = action(sample ? 'Stop sample' : 'Listen to sample', () => {
       if (sample) {
         stopSample();
@@ -978,7 +979,7 @@ function accountSettings(panel) {
     hint('Off stops the call at a usage limit. On tries each signed-in ChatGPT account once. The API is never selected automatically.'));
 }
 function usageSettings(panel) {
-  const locked = active() || S.previewing || S.closing;
+  const locked = !audioIdle();
   panel.append(setting('provider', 'Voice connection', [['chatgpt', 'ChatGPT plan'], ['api', 'GPT-Live-1.2 API']], locked));
   if (S.closing) panel.append(hint('Finishing the call…'));
   else if (locked) panel.append(hint('End the call or sample to change the connection or API key.'));

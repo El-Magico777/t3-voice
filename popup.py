@@ -100,6 +100,10 @@ class View:
         return bool(self.question and self.question["blocked"])
 
     @property
+    def audio_idle(self):
+        return self.state == "ended" and not self.previewing and not self.closing
+
+    @property
     def hold_to_talk(self):
         return self.settings["ptt"] == "on" or bool(self.picture and self.picture.get("pointed"))
 
