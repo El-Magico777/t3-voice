@@ -37,7 +37,7 @@ You can start or switch a call without sending a prompt, even while the agent is
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Tools\t3-voice\start.ps1"
 ```
 
-Run **Call thread** from the thread's Actions menu or assign it a keyboard shortcut. T3 passes the thread ID to the launcher. Switching tabs leaves the call where it is until you run the action again.
+Run **Call thread** from the thread's Actions menu or assign it a keyboard shortcut. T3 passes the thread ID to the launcher. Switching tabs leaves the call where it is until you run the action again. The popup keeps using the T3 command it started with. Close the popup before switching T3 installations.
 
 If you only want the action, clone the repository and run `uv sync --locked` in its folder. You can skip the skill installer and follow the first-call sign-in steps above.
 
@@ -51,7 +51,7 @@ If you only want the action, clone the repository and run `uv sync --locked` in 
 </tr>
 </table>
 
-- **Mute** with the microphone button. **Hang up** with the red button. Work your agent already started carries on.
+- **Mute** with the microphone button. This also discards audio waiting for the voice connection to return. Words already transcribed can still reach T3. **Hang up** with the red button. Work your agent already started carries on.
 - **Interrupt** an answer that is being told by simply talking.
 - **Switch threads** by clicking the title and picking one of your open threads, or with `/voice` in another thread. You can also ask your agent to move the call; it confirms the thread first. After a switch, T3 Voice says which thread you are talking to.
 - Videos and music that play on the PC pause during a call and resume when it ends.
@@ -72,7 +72,7 @@ The gear opens the settings.
 - **Hang up after quiet** (default 2 min). How long the call stays open without speech.
 - **Wait for T3** (default 3 min). After this, a slow answer stays in T3 and the popup keeps listening.
 - **Sleep when quiet** (beta, default off). An open call uses your limit even in silence or while muted. With this on, the call sleeps after 15 quiet seconds or when you mute, and wakes as soon as you talk. What you say while it reconnects is recorded and sent, so you don't have to repeat it. Voices in the room can wake it too.
-- **Voice** and **Microphone** apply from the next call.
+- **Voice** and **Microphone** apply from the next call. If the selected microphone is missing or several devices share its name, choose another microphone or **Windows default** and call back.
 
 <br clear="right">
 
@@ -86,7 +86,7 @@ If you prefer not to run `install.ps1`:
 
 Without the skill, start a call with `start.ps1 -ThreadId <thread id>` from this folder.
 
-You can also create the T3 sign-in code yourself, in T3 under Settings → Sharing & access. The approval lasts 30 days; after that, the next call asks again.
+You can also create the T3 sign-in code yourself, in T3 under Settings → Sharing & access. The approval lasts 30 days. T3 Voice asks again if it expires or the local T3 server address changes.
 
 ## Details
 
@@ -100,14 +100,14 @@ You can also create the T3 sign-in code yourself, in T3 under Settings → Shari
 - **Long or slow answers.** An answer over about 4,000 bytes is not spoken; the popup shows "Long answer is in T3". If T3 needs longer than **Wait for T3**, the popup shows "Answer is in T3" and keeps listening.
 - **Other sound on the PC.** Apps that show up in Windows' media controls, such as a browser tab, Spotify or Media Player, pause when the call starts listening and resume when it ends. They stay paused through a thread switch. Anything you resume or close yourself during the call is left alone.
 - **Sleeping (beta).** With **Sleep when quiet** on, the call sleeps after 15 quiet seconds or as soon as you mute. Speech wakes it, and so do unmuting and an answer that is ready to be told. Waking takes one to three seconds, but you can talk straight away. If a wake hears no words within 5 seconds, the call goes back to sleep. Any voice in the room can wake it, so mute when others are talking.
-- **Access modes.** The access mode you approve is a ceiling: T3 Voice can only send to threads that run in that mode or a lower one. What your agent may do depends on the thread's own mode.
+- **Access modes.** T3 Voice checks your approved access mode before opening the microphone and checks the thread's mode again before sending speech through the local T3 command. If the check fails, the call ends. Steering uses the approved T3 connection directly. An older link may need approval once more if T3 Voice cannot tell whether it grants permission to send messages.
 
 </details>
 
 <details>
 <summary><b>How it works</b></summary>
 
-- `voice.py` starts `codex app-server` for the chosen account and opens a realtime v3 session with client-managed handoffs. The WebRTC call runs inside the popup, `popup.html` in WebView2, which handles the microphone, echo cancellation and playback.
+- `voice.py` starts `codex app-server` for the chosen account and opens a realtime v3 session with client-managed handoffs. The WebRTC call runs inside the popup in WebView2. `audio.js` handles the microphone, echo cancellation and playback.
 - Sleeping stops the realtime session with `thread/realtime/stop` and waking starts a new one on the same voice thread. The microphone and `codex app-server` stay open. An audio worklet sits between the microphone and the call. While the call sleeps, it detects speech and keeps the last half second of audio. It records what is said during the reconnect and sends the recording first, skipping quiet parts until it has caught up. The conversation itself lives in the T3 thread, so nothing is lost.
 - Other media is paused and resumed through Windows' media controls (`Windows.Media.Control`).
 - A finished sentence goes to T3 with `t3 thread send --wait --json`. While T3 works, the app reads the thread's finished agent messages through T3's MCP server (`t3_thread_read`) and gives them to the voice with `thread/realtime/appendText` as developer notes. The final answer is told with `thread/realtime/appendSpeech`.
@@ -125,12 +125,12 @@ All data lives in `%LOCALAPPDATA%\T3 Voice`:
 | `accounts\<name>\` | `CODEX_HOME` for each account, including its ChatGPT sign-in (`auth.json`) |
 | `account.txt` | The selected account |
 | `thread.json` | The latest `/voice` request from `start.ps1` |
-| `t3-link.json` | The T3 MCP access token and its expiry |
+| `t3-link.json` | The local T3 address, MCP access token, expiry and confirmation of permission to send messages |
 | `settings.json` | Your settings |
 | `position.json` | Where the popup was last dragged |
-| `voice.log` | A diagnostic log: what was sent to T3, what the voice said, when the voice connected or slept, and each call start and end with the reason a call dropped |
+| `voice.log` | Diagnostic events with timestamps, text lengths, connection changes and error categories |
 
-These files contain credentials in plain text, protected by your Windows account.
+The sign-in files contain credentials in plain text, protected by your Windows account. Keep this folder private. Older versions wrote transcripts and raw service errors to `voice.log`. Upgrading leaves existing entries in place.
 
 </details>
 

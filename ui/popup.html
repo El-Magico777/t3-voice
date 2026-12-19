@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline'; worker-src blob:; base-uri 'none'; form-action 'none'">
 <style>
 /* Colours come from the chosen T3 theme; applyTheme() sets them on :root. */
 *{box-sizing:border-box}
@@ -109,135 +110,8 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
   <div class="threads" id="threads"></div>
   <div class="settings" id="settings"></div>
 </div>
+<script src="audio.js"></script>
 <script>
-// Voice: a WebRTC call with Codex, driven from voice.py.
-const output = new Audio();
-output.autoplay = true;
-output.muted = true;
-let peer, audio, input, mic, relay, outgoing, channel;
-// Sits between the microphone and the call. While the call sleeps it sends silence, keeps the last
-// half second, and reports speech; from then on it records, and once the call is back it sends the
-// recording, skipping quiet parts until it has caught up with the live microphone.
-const RELAY = `
-class Relay extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this.mode = 'live';
-    this.queue = [];
-    this.floor = 0.01;
-    this.energy = 0;
-    this.loud = 0;
-    this.port.onmessage = ({data}) => {
-      if (data === 'sleep') { this.mode = 'sleep'; this.queue = []; this.loud = 0; }
-      else if (data === 'hold' && this.mode !== 'hold') this.mode = 'hold';
-      else if (data === 'flow') this.mode = 'flow';
-    };
-  }
-  process([input], [output]) {
-    const frame = Float32Array.from(input[0] || new Float32Array(128));
-    const level = Math.sqrt(frame.reduce((sum, value) => sum + value * value, 0) / frame.length);
-    const threshold = Math.max(0.015, this.floor * 4);
-    this.energy += (level - this.energy) * 0.05;
-    if (this.energy < threshold) this.floor += (Math.min(level, 0.05) - this.floor) * (level < this.floor ? 0.05 : 0.0005);
-    this.loud = this.energy > threshold ? this.loud + 1 : 0;
-    const out = output[0];
-    if (this.mode === 'live') return out.set(frame), true;
-    this.queue.push([frame, level < threshold]);
-    if (this.mode === 'sleep') {
-      while (this.queue.length > sampleRate / 256) this.queue.shift();
-      if (this.loud * 128 > sampleRate * 0.15) { this.mode = 'hold'; this.port.postMessage('speech'); }
-      return true;
-    }
-    if (this.mode === 'hold') return true;
-    for (let skips = 0; skips < 2 && this.queue.length > 1 && this.queue[0][1]; skips++) this.queue.shift();
-    out.set(this.queue.shift()[0]);
-    if (!this.queue.length) this.mode = 'live';
-    return true;
-  }
-}
-registerProcessor('relay', Relay);`;
-// The microphone is chosen by name: WebView2 gives devices new ids in every session.
-async function openMic(context, name) {
-  async function capture(deviceId) {
-    const stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, deviceId}});
-    // getUserMedia can finish after hang-up or even after the next call has started.
-    if (context !== audio) {
-      stream.getTracks().forEach(track => track.stop());
-      return;
-    }
-    input = stream;
-    return stream.getAudioTracks()[0];
-  }
-  const track = await capture();
-  if (!track || !name) return track;
-  const match = (await microphones()).find(m => m.label === name);
-  if (context !== audio || !match || track.getSettings().deviceId === match.id) return track;
-  track.stop();
-  return capture({exact: match.id});
-}
-// The microphone stays open for the whole call; the connection to Codex comes and goes as the call sleeps.
-async function start(muted, micName) {
-  const context = audio = new AudioContext();
-  await context.resume();
-  if (context !== audio) return;
-  const track = await openMic(context, micName);
-  if (context !== audio) return;
-  mic = track;
-  mic.enabled = !muted;
-  const url = URL.createObjectURL(new Blob([RELAY], {type: 'text/javascript'}));
-  try { await context.audioWorklet.addModule(url); }
-  finally { URL.revokeObjectURL(url); }
-  if (context !== audio) return;
-  relay = new AudioWorkletNode(audio, 'relay', {outputChannelCount: [1]});
-  relay.port.onmessage = () => { if (context === audio) api().wake(); };
-  outgoing = audio.createMediaStreamDestination();
-  audio.createMediaStreamSource(input).connect(relay).connect(outgoing);
-  return mic.label;
-}
-async function connect() {
-  const connection = peer = new RTCPeerConnection();
-  connection.ontrack = ({track}) => {
-    if (peer !== connection) return;
-    output.srcObject = new MediaStream([track]);
-  };
-  connection.addTrack(outgoing.stream.getAudioTracks()[0], outgoing.stream);
-  channel = connection.createDataChannel('oai-events');
-  await connection.setLocalDescription(await connection.createOffer());
-  return connection.localDescription.sdp;
-}
-function disconnect() {
-  peer?.close();
-  peer = null;
-  output.srcObject = null;
-  output.muted = true;
-}
-function rest() {
-  relay.port.postMessage('sleep');
-  disconnect();
-}
-async function accept(sdp) {
-  const events = channel;
-  await peer.setRemoteDescription({type: 'answer', sdp});
-  if (events.readyState !== 'open') {
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(Error('Connecting to Codex takes too long.')), 20000);
-      events.onopen = () => { clearTimeout(timer); resolve(); };
-      events.onclose = () => { clearTimeout(timer); reject(Error('Codex disconnected.')); };
-    });
-  }
-}
-async function microphones() {
-  const devices = await navigator.mediaDevices.enumerateDevices();
-  return devices.filter(d => d.kind === 'audioinput' && !['default', 'communications'].includes(d.deviceId))
-    .map(d => ({id: d.deviceId, label: d.label}));
-}
-function hangUp() {
-  input?.getTracks().forEach(track => track.stop());
-  input = null;
-  disconnect();
-  audio?.close();
-  audio = null;
-}
 
 const $ = id => document.getElementById(id), pop = $('pop'), api = () => window.pywebview.api;
 const LABEL = {connecting:'Connecting…', listening:'Listening', sleeping:'Sleeping', thinking:'Thinking…', speaking:'Answering', muted:'Muted', ended:'Hung up'};
@@ -423,8 +297,8 @@ const darkMode = matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
   const settings = S.settings || {appearance: 'system', light: 't3', dark: 't3'};
   const mode = settings.appearance === 'system' ? (darkMode.matches ? 'dark' : 'light') : settings.appearance;
-  const theme = THEMES[settings[mode]] || THEMES.t3;
-  for (const [key, value] of Object.entries(theme[mode])) document.documentElement.style.setProperty('--' + key, value);
+  const colors = THEMES[settings[mode]]?.[mode] || THEMES.t3[mode];
+  for (const [key, value] of Object.entries(colors)) document.documentElement.style.setProperty('--' + key, value);
 }
 darkMode.onchange = applyTheme;
 const SETTING_LABELS = {quiet: ['Send after silence', 's'], idle: ['Hang up after quiet', 'min'], wait: ['Wait for T3', 'min']};
@@ -441,7 +315,9 @@ function tick() {
   $('tm').textContent = clock() && '· ' + clock();
   $('clock').textContent = clock();
 }
+window.chrome.webview.addEventListener('message', event => update(event.data));
 function update(next) {
+  if (S.muted !== next.muted) setMuted(next.muted);
   S = next;
   const s = S.state !== 'listening' ? S.state : S.muted ? 'muted' : S.asleep ? 'sleeping' : 'listening';
   pop.dataset.s = s;
@@ -516,6 +392,7 @@ function renderSettings(force) {
   const voices = [['', 'Default'], ...S.voices.map(v => [v, v[0].toUpperCase() + v.slice(1)])];
   panel.append(row('Voice', select(voices, S.settings.voice, v => api().change_setting('voice', v))));
   const mics = [['', S.device && !S.settings.mic ? `Windows default (${S.device})` : 'Windows default'], ...S.mics.map(m => [m.id, m.label])];
+  if (!mics.some(([name]) => name === S.settings.mic)) mics.push([S.settings.mic, S.settings.mic]);
   panel.append(row('Microphone', select(mics, S.settings.mic, m => api().change_setting('mic', m))));
   const hint = document.createElement('div');
   hint.className = 'hint';
@@ -578,7 +455,10 @@ function addInput(button) {
   input.onblur = done;
 }
 
-$('mute').onclick = () => api().toggle_mute();
+$('mute').onclick = () => {
+  if (!S.muted) setMuted(true);
+  api().toggle_mute();
+};
 $('hang').onclick = () => {
   // Stop capture here, even if the Python side is still closing a command.
   hangUp();
@@ -597,7 +477,7 @@ function renderThreads() {
   list.replaceChildren();
   const empty = text => { const line = document.createElement('div'); line.className = 'empty'; line.textContent = text; list.append(line); };
   if (S.threads == null) empty('Loading threads…');
-  else if (!S.threads.length) empty('No open threads found.');
+  else if (!S.threads.length) empty(S.threadError || 'No open threads found.');
   let project;
   for (const thread of S.threads || []) {
     if (thread.project !== project) {

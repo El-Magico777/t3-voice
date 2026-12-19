@@ -14,3 +14,4 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - run: uv sync --locked
       - run: uv run --locked python -m unittest -v
+      - run: node --test test_audio.js
