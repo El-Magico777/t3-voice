@@ -23,14 +23,19 @@ function popup() {
   };
   const sent = track('outgoing');
   const events = [];
-  let processor;
+  let processor, relay;
   const context = vm.createContext({
     navigator: {mediaDevices: devices},
-    api: () => ({wake: () => events.push('wake'), audio_failed: () => events.push('failed')}),
+    S: {call_id: 'current'}, clearInterval, setTimeout, clearTimeout,
+    drawLevel() {}, stopTests() {}, renderStatus() {}, renderReply() {},
+    api: () => ({wake: () => events.push('wake'), audio_failed: () => events.push('failed'),
+                 speech_started() {}, speech_continues() {}}),
     Audio: class {},
     RTCPeerConnection: class {
+      iceGatheringState = 'complete';
+      addEventListener() {}
       addTrack() {}
-      createDataChannel() { return this.channel = {readyState: 'open'}; }
+      createDataChannel() { return this.channel = {readyState: 'open', addEventListener() {}}; }
       async createOffer() { return {sdp: 'local'}; }
       async setLocalDescription(offer) { this.localDescription = offer; }
       async setRemoteDescription() {}
@@ -40,22 +45,26 @@ function popup() {
     AudioContext: class {
       async resume() {}
       async close() {}
+      createConstantSource() { return {offset: {}, connect() {}, start() {}}; }
       createMediaStreamSource() { return {connect: node => node}; }
       createMediaStreamDestination() { return {stream: stream(sent)}; }
       audioWorklet = {async addModule(blob) {
         vm.runInNewContext(await blob.text(), {
           sampleRate: 48000,
-          AudioWorkletProcessor: class { port = {postMessage: () => events.push('wake')}; },
+          AudioWorkletProcessor: class { port = {postMessage: data => relay.port.onmessage({data})}; },
           registerProcessor: (_, Relay) => { processor = new Relay(); },
         });
       }};
     },
     AudioWorkletNode: class {
+      constructor() { relay = this; }
       port = {postMessage: data => processor.port.onmessage({data})};
       connect() {}
     },
   });
-  vm.runInContext(fs.readFileSync(require.resolve('./ui/audio.js'), 'utf8'), context);
+  for (const script of ['./ui/live.js', './ui/audio.js']) {
+    vm.runInContext(fs.readFileSync(require.resolve(script), 'utf8'), context);
+  }
   function frame(value) {
     const output = new Float32Array(128);
     processor.process([[new Float32Array(128).fill(value)]], [[output]]);
@@ -85,6 +94,20 @@ test('identical device names never select a microphone by guesswork', async () =
   devices.getUserMedia = () => assert.fail('Unexpected capture');
   devices.enumerateDevices = async () => ['a', 'b'].map(deviceId => ({kind: 'audioinput', deviceId, label: 'Desk'}));
   assert.equal((await context.start(false, 'Desk')).device, null);
+});
+
+test('a different device returned for an exact selection is stopped before either route can use it', async () => {
+  const {context, devices} = popup();
+  const wrong = track('desk');
+  wrong.getSettings = () => ({deviceId: 'other'});
+  devices.getUserMedia = async ({audio}) => {
+    assert.equal(audio.deviceId.exact, 'desk');
+    return stream(wrong);
+  };
+  assert.equal((await context.start(false, 'desk')).device, null);
+  assert.equal(wrong.enabled, false);
+  assert.equal(wrong.readyState, 'ended');
+  assert.ok(vm.runInContext('!peer && !outgoing && !input', context));
 });
 
 test('a late microphone belongs to the hung-up call and cannot replace its successor', async () => {
@@ -158,4 +181,55 @@ test('a live data channel closing ends the call, a deliberate disconnect does no
   vm.runInContext('channel.onclose()', context);
   assert.deepEqual(events, ['failed']);
   assert.equal(sent.readyState, 'ended');
+});
+
+test('a paid sample uses a silent track and never requests microphone access', async () => {
+  const {context, devices, events, sent} = popup();
+  devices.getUserMedia = () => assert.fail('Unexpected capture');
+  await context.startSample();
+  await context.connect('sample');
+  await context.accept('answer');
+  assert.ok(vm.runInContext('!mic && !input && !relay && liveChannel.token === "sample"', context));
+  context.hangUp();
+  assert.equal(sent.readyState, 'ended');
+  assert.deepEqual(events, []);
+});
+
+test('GPT-Live drops buffered speech on mute and releases the mic before the final usage report', async () => {
+  const {context, devices, events, frame, sent} = popup();
+  const source = track('desk');
+  devices.getUserMedia = async () => stream(source);
+  await context.start(false, 'desk');
+  await context.connect('api');
+  for (let i = 0; i < 10; i++) assert.equal(frame(1), 0);
+  context.setMic(false, true);
+  await context.accept('answer');
+  assert.ok(!source.enabled && !sent.enabled);
+  context.setMic(true);
+  assert.equal(frame(0), 0);
+  context.stopCapture();
+  assert.equal(source.readyState, 'ended');
+  assert.equal(sent.enabled, false);
+  assert.ok(vm.runInContext("channel.readyState === 'open'", context));
+  context.hangUp();
+  assert.deepEqual(events, []);
+});
+
+test('release during wake sends only what was said while holding the button', async () => {
+  const {context, devices, frame} = popup();
+  const source = track('desk');
+  devices.getUserMedia = async () => stream(source);
+  await context.start(true, 'desk');
+  context.rest();
+  context.setMic(true);
+  await context.connect();
+  assert.equal(frame(.5), 0);
+  context.setMic(false);
+  assert.equal(source.enabled, false);
+  assert.equal(frame(1), 0);
+  await context.accept('answer');
+  assert.equal(frame(1), .5);
+  assert.equal(frame(1), 0);
+  context.setMic(true);
+  assert.equal(frame(.25), .25);
 });

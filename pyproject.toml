@@ -3,7 +3,14 @@ name = "t3-voice"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
+    "pillow>=12",
     "pywebview>=6.2.1",
     "winrt-runtime>=4.2.1",
+    "winrt-windows-graphics>=4!10.0.28000.2957",
+    "winrt-windows-graphics-capture>=4!10.0.28000.2957",
+    "winrt-windows-graphics-capture-interop>=4",
+    "winrt-windows-graphics-directx>=4!10.0.28000.2957",
+    "winrt-windows-graphics-directx-direct3d11-interop>=4.1",
+    "winrt-windows-graphics-imaging>=4!10.0.28000.2957",
     "winrt-windows-media-control>=4!10.0.28000.2957",
 ]
