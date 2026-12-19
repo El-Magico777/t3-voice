@@ -23,7 +23,7 @@ from local_state import log, read_json, write_json
 from popup import SETTINGS, View, show_popup
 from t3_link import (AGENT_NOTE, LinkDenied, approved_mode, check_thread, link_t3, recent_threads,
                      require_mode, steer, thread_messages)
-from voice_cli import CodexLimit, cancel_tasks, copy_sign_in_code, login, open_codex, t3
+from voice_cli import CodexLimit, cancel_tasks, child_env, copy_sign_in_code, login, open_codex, t3
 
 
 async def talk(request, home, view):
@@ -622,6 +622,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("thread")
     args = parser.parse_args()
+    # WebView2 launches its own processes. Drop inherited provider keys in this
+    # application before creating the window, without changing the parent shell.
+    for key in os.environ.keys() - child_env().keys():
+        del os.environ[key]
     directory = Path(os.environ["LOCALAPPDATA"]) / "T3 Voice"
     directory.mkdir(exist_ok=True)
     local_state.LOG = directory / "voice.log"

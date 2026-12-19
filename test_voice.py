@@ -206,18 +206,33 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "connection closed"):
             await asyncio.wait_for(codex.event(), 2)
 
-    async def test_stalled_codex_write_obeys_the_request_timeout(self):
-        process = Mock(stdout=asyncio.StreamReader(), stdin=Mock(drain=asyncio.Event().wait), wait=AsyncMock())
-        codex = voice_cli.Codex(process)
-        self.addAsyncCleanup(codex.close)
-        with patch("voice_cli.RPC_TIMEOUT", .05):
-            task = asyncio.create_task(codex.rpc("initialize", {}))
-            done, _ = await asyncio.wait({task}, timeout=1)
-            if not done:
-                await voice.cancel_tasks(task)
-                self.fail("Writing the request blocked past the Codex timeout")
-            with self.assertRaises(TimeoutError):
-                task.result()
+    async def test_stalled_codex_writes_cannot_leave_the_call_connecting(self):
+        async def connect():
+            async with voice.open_codex("account"):
+                self.fail("Codex was not ready")
+
+        for blocked in ("initialize", "initialized"):
+            stdout = asyncio.StreamReader()
+            stdin = Mock()
+
+            async def drain():
+                request = json.loads(stdin.write.call_args.args[0])
+                if request["method"] == blocked:
+                    await asyncio.Future()
+                stdout.feed_data(json.dumps({"id": request["id"], "result": {}}).encode() + b"\n")
+
+            stdin.drain = drain
+            process = Mock(stdout=stdout, stdin=stdin, wait=AsyncMock())
+            with self.subTest(blocked=blocked), patch("voice_cli.RPC_TIMEOUT", .05), \
+                    patch("asyncio.create_subprocess_exec", return_value=process):
+                task = asyncio.create_task(connect())
+                done, _ = await asyncio.wait({task}, timeout=1)
+                if not done:
+                    await voice.cancel_tasks(task)
+                    self.fail("Writing the request blocked past the Codex timeout")
+                with self.assertRaises(TimeoutError):
+                    task.result()
+                stdin.close.assert_called_once()
 
     async def test_unresponsive_popup_is_closed_if_microphone_release_cannot_be_confirmed(self):
         self.view.ready = True

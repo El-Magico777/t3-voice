@@ -93,7 +93,8 @@ class Codex:
             message = json.loads(line)
             if "method" in message:
                 if "id" in message:
-                    await self.send({"id":message["id"], "error":{"code":-32601, "message":"No local tools"}})
+                    reply = {"id": message["id"], "error": {"code": -32601, "message": "No local tools"}}
+                    await asyncio.wait_for(self.send(reply), RPC_TIMEOUT)
                 elif message["method"].startswith(("thread/realtime/", "account/login/completed")):
                     self.events.put_nowait((message["method"], message["params"]))
                 elif message["method"] in ("error", "turn/completed"):
@@ -189,7 +190,7 @@ async def open_codex(home):
     try:
         await codex.rpc("initialize", {"clientInfo":{"name":"t3_voice","version":"0.1.0"},
                                        "capabilities":{"experimentalApi":True}})
-        await codex.send({"method":"initialized"})
+        await asyncio.wait_for(codex.send({"method": "initialized"}), RPC_TIMEOUT)
         yield codex
     finally:
         await codex.close()
