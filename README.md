@@ -128,9 +128,9 @@ All data lives in `%LOCALAPPDATA%\T3 Voice`:
 | `t3-link.json` | The T3 MCP access token and its expiry |
 | `settings.json` | Your settings |
 | `position.json` | Where the popup was last dragged |
-| `voice.log` | A diagnostic log: what was sent to T3, what the voice said, when the voice connected or slept, and each call start and end with the reason a call dropped |
+| `voice.log` | Diagnostic events with timestamps, text lengths, connection changes and error categories |
 
-These files contain credentials in plain text, protected by your Windows account.
+The sign-in files contain credentials in plain text, protected by your Windows account. Keep this folder private. Older versions wrote transcripts and raw service errors to `voice.log`. Upgrading leaves existing entries in place.
 
 </details>
 

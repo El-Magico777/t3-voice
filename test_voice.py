@@ -1,6 +1,7 @@
 """Exercise call transitions without a microphone, credentials or a running T3 server."""
 import asyncio
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -17,12 +18,44 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(folder.cleanup)
         self.calls = voice.Calls(self.view, Path(folder.name))
         self.calls.current = {"thread": "example", "cli": "t3.cmd"}
+        self.log = Path(folder.name) / "voice.log"
+        self.enterContext(patch("voice.LOG", self.log))
 
     async def test_timeout_leaves_the_popup_ready_to_call_back(self):
         with patch("voice.t3", side_effect=TimeoutError()):
             await self.calls.run(self.calls.current)
         self.assertEqual(self.view.state, "ended")
         self.assertIn("timed out", self.view.note.lower())
+
+    async def test_provider_error_details_stay_out_of_log_and_popup(self):
+        codex = voice.Codex(Mock(stdout=asyncio.StreamReader(), wait=AsyncMock()))
+        self.addAsyncCleanup(codex.close)
+        codex.events.put_nowait(("thread/realtime/error", {"message": "Bearer example-secret", "data": "private body"}))
+        with self.assertRaises(RuntimeError) as error:
+            await codex.event()
+        with patch("voice.t3", side_effect=error.exception):
+            await self.calls.run(self.calls.current)
+        self.assertEqual(self.view.state, "ended")
+        diagnostics = self.log.read_text(encoding="utf-8") + self.view.note
+        self.assertNotIn("example-secret", diagnostics)
+        self.assertNotIn("private body", diagnostics)
+        self.assertIn("connection lost", diagnostics)
+        self.assertIsInstance(voice.codex_error("Rate limit exceeded"), voice.CodexLimit)
+
+    async def test_cli_children_do_not_inherit_provider_keys(self):
+        env = {"OPENAI_API_KEY": "test", "OTHER_API_KEY": "test", "CODEX_HOME": "wrong", "T3CODE_HOME": "local"}
+        process = Mock(returncode=0, communicate=AsyncMock(return_value=(b"{}", b"")))
+        with patch.dict(os.environ, env, clear=True), patch("asyncio.create_subprocess_exec", return_value=process) as run:
+            await voice.t3("t3.cmd", "show", "example")
+            with patch("voice.Codex", return_value=AsyncMock()):
+                async with voice.open_codex("account"):
+                    pass
+        for call in run.await_args_list:
+            child = call.kwargs.get("env", env)
+            self.assertNotIn("OPENAI_API_KEY", child)
+            self.assertNotIn("OTHER_API_KEY", child)
+            self.assertEqual(child["T3CODE_HOME"], "local")
+        self.assertEqual(run.await_args.kwargs["env"]["CODEX_HOME"], "account")
 
     async def test_codex_exit_unblocks_current_and_future_requests(self):
         stream = asyncio.StreamReader()
@@ -189,6 +222,10 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Looking at the code first.", progress[0][2])
         self.assertEqual([call for call in calls if call[0] == "thread/realtime/appendSpeech"],
                          [("thread/realtime/appendSpeech", None, "The final answer.")])
+        diagnostics = self.log.read_text(encoding="utf-8")
+        self.assertIn('"event": "sent"', diagnostics)
+        for text in ("A question", "Looking at the code first.", "The final answer.", "Told."):
+            self.assertNotIn(text, diagnostics)
 
     async def test_hangup_only_resumes_players_the_call_paused(self):
         def player(paused, status=voice.Playback.PAUSED):

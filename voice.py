@@ -40,7 +40,7 @@ LOG = None  # voice.log in the data folder, set at startup
 
 
 def log(event, **details):
-    """Append one line to voice.log, so split sentences and dropped calls can be looked into afterwards."""
+    """Keep timing and failure diagnostics here. Transcripts and service payloads are private."""
     if LOG:
         line = json.dumps({"time": datetime.now().isoformat(timespec="milliseconds"), "event": event, **details},
                           ensure_ascii=False)
@@ -50,8 +50,15 @@ def log(event, **details):
 
 def codex_error(message):
     if re.search(r"usage[ -]limit|rate[ -]limit|too many requests|quota exceeded", message, re.IGNORECASE):
-        return CodexLimit(message)
-    return RuntimeError(message)
+        return CodexLimit("Codex usage limit reached.")
+    return RuntimeError("The Codex connection closed. Try calling back.")
+
+
+def child_env():
+    """Voice uses its own ChatGPT sign-in. Never forward provider keys from the launching terminal."""
+    return {key: value for key, value in os.environ.items()
+            if not key.upper().startswith(("CODEX_", "OPENAI_"))
+            and not key.upper().endswith(("API_KEY", "AUTH_TOKEN"))}
 
 
 async def cancel_tasks(*tasks):
@@ -136,7 +143,7 @@ class Codex:
                 self.stopped.set_result(None)
                 continue
             if method in ("closed", "thread/realtime/closed", "thread/realtime/error", "limit"):
-                log("connection lost", reason=method, details=body)
+                log("connection lost", reason=method)
                 raise codex_error(body.get("message") or "The Codex connection closed.")
             return method, body
 
@@ -158,7 +165,7 @@ class Codex:
 async def t3(t3_cli, *args, speech=None, timeout=180):
     process = await asyncio.create_subprocess_exec(
         t3_cli, "thread", *args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+        stderr=subprocess.PIPE, env=child_env(), creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         stdout, _ = await asyncio.wait_for(process.communicate(speech), timeout)
     finally:
@@ -175,7 +182,7 @@ async def copy_sign_in_code(t3_cli):
     process = await asyncio.create_subprocess_exec(
         t3_cli, "auth", "pairing", "create", "--scope", "orchestration:read", "--scope", "orchestration:operate",
         "--scope", "settings:write", "--scope", "source-control:write", "--ttl", "10m", "--label", "T3 Voice", "--json",
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=child_env(), creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         stdout, _ = await asyncio.wait_for(process.communicate(), 60)
     finally:
@@ -183,8 +190,15 @@ async def copy_sign_in_code(t3_cli):
     if process.returncode:
         raise RuntimeError("T3 could not create a sign-in code.")
     code = json.loads(stdout)["credential"]
-    clip = await asyncio.create_subprocess_exec("clip.exe", stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
-    await clip.communicate(code.encode("utf-16-le"))
+    clip = await asyncio.create_subprocess_exec(
+        Path(os.environ["SystemRoot"]) / "System32" / "clip.exe",
+        stdin=subprocess.PIPE, env=child_env(), creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        await asyncio.wait_for(clip.communicate(code.encode("utf-16-le")), 5)
+    finally:
+        await stop_cli(clip)
+    if clip.returncode:
+        raise RuntimeError("Could not copy the sign-in code.")
 
 
 def link_t3(path):
@@ -311,8 +325,7 @@ def recent_threads(path):
 
 @asynccontextmanager
 async def open_codex(home):
-    env = {key: value for key, value in os.environ.items()
-           if not key.upper().startswith(("CODEX_", "OPENAI_"))}
+    env = child_env()
     env["CODEX_HOME"] = str(home)
     proc = await asyncio.create_subprocess_exec(
         os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", "codex.cmd", "app-server",
@@ -419,7 +432,7 @@ class Link:
             sdp = await view.js("connect()")
             self.answer = asyncio.get_running_loop().create_future()
             chosen = {"voice": view.settings["voice"]} if view.settings["voice"] in view.voices else {}
-            log("voice connecting", voice=chosen.get("voice", "default"))
+            log("voice connecting")
             await self.codex.rpc("thread/realtime/start", {"threadId":self.voice,"version":"v3","outputModality":"audio", **chosen,
                 "transport":{"type":"webrtc","sdp":sdp}, "clientManagedHandoffs":True,
                 "includeStartupContext":False, "initialItems":[{"role":"developer","text":VOICE_ROLE}]})
@@ -488,13 +501,14 @@ async def conversation(codex, voice, request, view):
             if method == "thread/realtime/transcript/delta" and data.get("role") == "assistant":
                 link.touch()  # the voice is talking: do not let the call sleep
             if method == "thread/realtime/transcript/done" and data.get("role") == "assistant":
-                log("voice said", speaking=speaking, **{key: value for key, value in data.items() if key != "role"})
+                log("voice said", speaking=speaking, chars=len(data.get("text") or ""))
                 answered.set()
             if method == "thread/realtime/itemAdded" and data["item"]["type"] == "handoff_request":
-                log("handoff", after=round(asyncio.get_running_loop().time() - spoke, 2) if heard else None, text=heard.strip())
+                log("handoff", after=round(asyncio.get_running_loop().time() - spoke, 2) if heard else None,
+                    chars=len(heard.strip()))
             if method == "silence":
                 if re.search(r"\w", heard):
-                    log("sent", text=heard.strip())
+                    log("sent", chars=len(heard.strip()))
                     requests.put_nowait(heard.strip())
                 heard = ""
 
@@ -544,7 +558,7 @@ async def conversation(codex, voice, request, view):
             try:
                 return thread_messages(request["link"], request["thread"], position)
             except (RuntimeError, OSError, KeyError, TypeError) as error:
-                log("thread not followed", error=str(error))
+                log("thread not followed", reason=type(error).__name__)
                 return None
         found = await watch(asyncio.to_thread(read))
         if found is None:
@@ -816,7 +830,7 @@ class Calls:
                 view.set("ended", "Add an account to start.")
                 return
             view.set("connecting")
-            log("call started", thread=request["thread"], account=first)
+            log("call started")
             try:
                 await talk(request, self.accounts / first, view)
             except CodexLimit:
@@ -828,20 +842,20 @@ class Calls:
                 self.save_account(next_account)
                 view.set("connecting", f"{first} hit its limit")
                 await asyncio.sleep(1)
-                log("call started", thread=request["thread"], account=next_account)
+                log("call started", reason="account switch")
                 await talk(request, self.accounts / next_account, view)
         except asyncio.CancelledError:
             log("call ended", reason="stopped")  # hang-up, call back, or a switch of thread or account
             raise
         except CodexLimit:
-            log("call ended", reason=f"{view.account} hit its limit")
+            log("call ended", reason="usage limit")
             view.limited.add(view.account)
             view.set("ended", f"{view.account} hit its limit")
         except Exception as error:
             fallback = "Connection timed out. Try calling back." if isinstance(error, TimeoutError) else "Connection failed."
             where = [f"{frame.name}:{frame.lineno}" for frame in traceback.extract_tb(error.__traceback__)
                      if frame.filename == __file__][-3:]
-            log("call ended", reason=type(error).__name__, message=str(error), where=where)
+            log("call ended", reason=type(error).__name__, where=where)
             view.set("ended", str(error).partition("\n")[0] or fallback)
 
     # Keep one owner of the microphone, even if a second button press arrives during cleanup.
