@@ -2,250 +2,28 @@
 import argparse
 import asyncio
 from collections import deque
-from contextlib import asynccontextmanager, suppress
+from contextlib import suppress
 import ctypes
 from ctypes import wintypes
-from datetime import datetime
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 from stat import FILE_ATTRIBUTE_REPARSE_POINT
-import subprocess
-import threading
 import traceback
-from time import time, time_ns
-from urllib.parse import urlsplit
-import webbrowser
+from time import time_ns
 
-import webview
 from winrt.windows.media.control import (
     GlobalSystemMediaTransportControlsSessionManager as MediaSessions,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Playback)
 
-from local_state import read_json, write_json
+import local_state
+from local_state import log, read_json, write_json
+from popup import SETTINGS, View, show_popup
 from t3_link import (AGENT_NOTE, LinkDenied, approved_mode, check_thread, link_t3, recent_threads,
                      require_mode, steer, thread_messages)
-
-
-class CodexLimit(RuntimeError):
-    pass
-
-
-LOG = None  # voice.log in the data folder, set at startup
-RPC_TIMEOUT = 25
-POPUP_TIMEOUT = 30
-
-
-def log(event, **details):
-    """Keep timing and failure diagnostics here. Transcripts and service payloads are private."""
-    if LOG:
-        line = json.dumps({"time": datetime.now().isoformat(timespec="milliseconds"), "event": event, **details},
-                          ensure_ascii=False)
-        with suppress(OSError), LOG.open("a", encoding="utf-8") as file:
-            file.write(line + "\n")
-
-
-def codex_error(message):
-    if re.search(r"usage[ -]limit|rate[ -]limit|too many requests|quota exceeded", message, re.IGNORECASE):
-        return CodexLimit("Codex usage limit reached.")
-    return RuntimeError("The Codex connection closed. Try calling back.")
-
-
-def child_env():
-    """Voice uses its own ChatGPT sign-in. Never forward provider keys from the launching terminal."""
-    return {key: value for key, value in os.environ.items()
-            if not key.upper().startswith(("CODEX_", "OPENAI_"))
-            and not key.upper().endswith(("API_KEY", "AUTH_TOKEN"))}
-
-
-async def cancel_tasks(*tasks):
-    """Wait for cleanup before another call can use the popup and microphone."""
-    for task in tasks:
-        task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
-
-
-async def stop_cli(process):
-    """A .cmd launcher and its child share the pipes. Stopping only cmd.exe leaves the read blocked."""
-    if process.returncode is not None:
-        return
-    taskkill = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
-    with suppress(OSError, subprocess.TimeoutExpired):
-        await asyncio.to_thread(subprocess.run, [taskkill, "/PID", str(process.pid), "/T", "/F"],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=3, env=child_env())
-    if process.returncode is None:
-        with suppress(ProcessLookupError):
-            process.kill()
-    with suppress(TimeoutError):
-        await asyncio.wait_for(process.wait(), 1)
-
-
-class Codex:
-    def __init__(self, process):
-        self.process = process
-        self.requests = {}
-        self.events = asyncio.Queue()
-        self.serial = 0
-        self.stopped = None
-        self.reader = asyncio.create_task(self.read())
-        self.reader.add_done_callback(self.disconnected)
-
-    def disconnected(self, _reader):
-        for response in self.requests.values():
-            if not response.done():
-                response.set_exception(RuntimeError("The Codex connection closed."))
-        self.events.put_nowait(("closed", {}))
-
-    async def send(self, message):
-        self.process.stdin.write(json.dumps(message).encode() + b"\n")
-        await self.process.stdin.drain()
-
-    async def rpc(self, method, params):
-        if self.reader.done():
-            raise RuntimeError("The Codex connection closed.")
-        self.serial += 1
-        key = self.serial
-        response = self.requests[key] = asyncio.get_running_loop().create_future()
-        try:
-            async with asyncio.timeout(RPC_TIMEOUT):
-                await self.send(dict(id=key, method=method, params=params))
-                return await response
-        finally:
-            self.requests.pop(key)
-
-    async def read(self):
-        while line := await self.process.stdout.readline():
-            message = json.loads(line)
-            if "method" in message:
-                if "id" in message:
-                    await self.send({"id":message["id"], "error":{"code":-32601, "message":"No local tools"}})
-                elif message["method"].startswith(("thread/realtime/", "account/login/completed")):
-                    self.events.put_nowait((message["method"], message["params"]))
-                elif message["method"] in ("error", "turn/completed"):
-                    body = message["params"]
-                    error = body.get("error") or body.get("turn", {}).get("error") or {}
-                    if isinstance(codex_error(error.get("message", "")), CodexLimit):
-                        self.events.put_nowait(("limit", error))
-            else:
-                response = self.requests.get(message.get("id"))
-                if response and not response.done():
-                    if "error" in message:
-                        response.set_exception(codex_error(message["error"]["message"]))
-                    else:
-                        response.set_result(message["result"])
-
-    async def event(self):
-        while True:
-            if self.reader.done() and self.events.empty():
-                raise RuntimeError("The Codex connection closed.")
-            method, body = await self.events.get()
-            if method == "thread/realtime/closed" and self.stopped and not self.stopped.done():
-                self.stopped.set_result(None)
-                continue
-            if method in ("closed", "thread/realtime/closed", "thread/realtime/error", "limit"):
-                log("connection lost", reason=method)
-                raise codex_error(body.get("message") or "The Codex connection closed.")
-            return method, body
-
-    async def stop_realtime(self, thread):
-        """Close the voice connection on purpose. Its closing notice arrives through event(), so someone must be reading events."""
-        self.stopped = asyncio.get_running_loop().create_future()
-        await self.rpc("thread/realtime/stop", {"threadId":thread})
-        await asyncio.wait_for(self.stopped, 5)
-
-    async def close(self):
-        self.process.stdin.close()
-        try:
-            await asyncio.wait_for(self.process.wait(), 4)
-        except TimeoutError:
-            await stop_cli(self.process)
-        await cancel_tasks(self.reader)
-
-
-async def t3(t3_cli, *args, speech=None, timeout=180):
-    process = await asyncio.create_subprocess_exec(
-        t3_cli, "thread", *args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, env=child_env(), creationflags=subprocess.CREATE_NO_WINDOW)
-    try:
-        stdout, _ = await asyncio.wait_for(process.communicate(speech), timeout)
-    finally:
-        await stop_cli(process)
-    if process.returncode == 2 and args[0] == "send" and "--wait" in args:
-        raise RuntimeError("T3 needs your input. Check the thread.")
-    if process.returncode:
-        raise RuntimeError("T3 could not return the thread or the answer.")
-    return json.loads(stdout)
-
-
-async def copy_sign_in_code(t3_cli):
-    """Create a one-time T3 sign-in code that allows every access mode, and put it on the clipboard."""
-    process = await asyncio.create_subprocess_exec(
-        t3_cli, "auth", "pairing", "create", "--scope", "orchestration:read", "--scope", "orchestration:operate",
-        "--scope", "settings:write", "--scope", "source-control:write", "--ttl", "10m", "--label", "T3 Voice", "--json",
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=child_env(), creationflags=subprocess.CREATE_NO_WINDOW)
-    try:
-        stdout, _ = await asyncio.wait_for(process.communicate(), 60)
-    finally:
-        await stop_cli(process)
-    if process.returncode:
-        raise RuntimeError("T3 could not create a sign-in code.")
-    code = json.loads(stdout)["credential"]
-    clip = await asyncio.create_subprocess_exec(
-        Path(os.environ["SystemRoot"]) / "System32" / "clip.exe",
-        stdin=subprocess.PIPE, env=child_env(), creationflags=subprocess.CREATE_NO_WINDOW)
-    try:
-        await asyncio.wait_for(clip.communicate(code.encode("utf-16-le")), 5)
-    finally:
-        await stop_cli(clip)
-    if clip.returncode:
-        raise RuntimeError("Could not copy the sign-in code.")
-
-
-@asynccontextmanager
-async def open_codex(home):
-    env = child_env()
-    env["CODEX_HOME"] = str(home)
-    proc = await asyncio.create_subprocess_exec(
-        os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", "codex.cmd", "app-server",
-        "-c", 'cli_auth_credentials_store="file"', "--listen", "stdio://",
-        env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NO_WINDOW, limit=4 * 1024 * 1024)
-    codex = Codex(proc)
-    try:
-        await codex.rpc("initialize", {"clientInfo":{"name":"t3_voice","version":"0.1.0"},
-                                       "capabilities":{"experimentalApi":True}})
-        await codex.send({"method":"initialized"})
-        yield codex
-    finally:
-        await codex.close()
-
-
-async def login(home):
-    async with open_codex(home) as codex:
-        result = await codex.rpc("account/login/start", {"type":"chatgpt"})
-        login_id = result["loginId"]
-        try:
-            url = urlsplit(result["authUrl"])
-            if url.scheme != "https" or url.hostname != "auth.openai.com":
-                raise RuntimeError("Codex did not return an official sign-in link.")
-            if not await asyncio.to_thread(webbrowser.open, url.geturl()):
-                raise RuntimeError("Could not open the browser.")
-            async with asyncio.timeout(300):
-                while True:
-                    method, body = await codex.event()
-                    if method == "account/login/completed" and body.get("loginId") == login_id:
-                        if not body["success"]:
-                            raise RuntimeError("The sign-in did not finish.")
-                        break
-        except (asyncio.CancelledError, TimeoutError, RuntimeError):
-            try:
-                await asyncio.wait_for(codex.rpc("account/login/cancel", {"loginId":login_id}), 3)
-            except (RuntimeError, OSError, TimeoutError):
-                pass
-            raise
+from voice_cli import CodexLimit, cancel_tasks, copy_sign_in_code, login, open_codex, t3
 
 
 async def talk(request, home, view):
@@ -260,21 +38,10 @@ async def talk(request, home, view):
         try:
             voices = (await codex.rpc("thread/realtime/listVoices", {}))["voices"]
             view.voices = voices.get("v3") or voices["v2"]
-            view.opening_mic = True
-            try:
-                view.device = device_name(await view.js(f"start({json.dumps(view.muted)}, {json.dumps(view.settings['mic'])})"))
-            finally:
-                view.opening_mic = False
-            view.mics = [dict(id=mic["label"], label=device_name(mic["label"])) for mic in await view.js("microphones()")]
+            await view.start_audio()
             await conversation(codex, voice, request, view)
         finally:
-            if view.ready:
-                try:
-                    await asyncio.wait_for(view.js("hangUp()"), 3)
-                except (TimeoutError, RuntimeError, webview.errors.WebViewException):
-                    # A stuck renderer must not keep recording an ended call.
-                    view.ready = False
-                    view.window.destroy()
+            await view.stop_audio()
             try:
                 await asyncio.wait_for(codex.rpc("thread/realtime/stop", {"threadId":voice}), 5)
             except (RuntimeError, OSError, TimeoutError):
@@ -562,99 +329,6 @@ def is_link(path):
     return bool(path.lstat().st_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def device_name(label):
-    label = re.sub(r"^(Standaard|Default) - ", "", label)
-    label = re.sub(r" \([0-9a-f]{4}:[0-9a-f]{4}\)$", "", label)
-    return re.sub(r"^Microphone \((.*)\)$", r"\1", label)
-
-
-SETTINGS = {  # name: (default, step, lowest, highest)
-    "quiet": (3.0, 0.5, 0.5, 10.0),  # seconds without new words that end a sentence
-    "idle": (2.0, 0.5, 0.5, 30.0),   # minutes of listening without speech before hanging up
-    "wait": (3.0, 1.0, 1.0, 60.0),   # minutes to wait for a T3 answer before leaving it in T3
-}
-
-
-class View:
-    """Popup state; every change is pushed to popup.html."""
-
-    def __init__(self, loop):
-        self.loop = loop
-        self.window = self.focus = None
-        self.ready = False
-        self.state = "connecting"
-        self.note = ""
-        self.title = "T3 Voice"
-        self.account = ""
-        self.accounts = []
-        self.limited = set()
-        self.device = ""
-        self.settings = {name: default for name, (default, *_) in SETTINGS.items()} | {"voice": "", "mic": "", "appearance": "system", "light": "t3", "dark": "t3", "sleep": "off"}
-        self.voices = []
-        self.mics = []
-        self.thread = ""
-        self.threads = None
-        self.muted = False
-        self.opening_mic = False
-        self.asleep = True
-        self.live = False
-        self.t0 = self.t1 = None
-        self.live_changed = asyncio.Event()
-        self.wake = asyncio.Event()  # the user may start talking: speech heard or the microphone unmuted
-        self.closed = asyncio.Event()
-        self.loaded = asyncio.Event()
-
-    def set(self, state, note=""):
-        now = time() * 1000
-        if state == "connecting" and self.state != "connecting":
-            self.t0 = self.t1 = None
-        elif state == "listening":
-            self.t0 = self.t0 or now
-            self.limited.discard(self.account)
-        elif state == "ended" and self.state != "ended" and self.t0:
-            self.t1 = now
-        # A call stays live while it reconnects, for example after a thread switch.
-        live = state != "ended" and (state != "connecting" or self.live)
-        if live != self.live:
-            self.live = live
-            self.live_changed.set()
-        self.state, self.note = state, note
-        self.push()
-
-    async def js(self, code):
-        """Run JavaScript in the popup and await its result, also when that is a promise."""
-        result = self.loop.create_future()
-
-        def resolve(value):
-            self.loop.call_soon_threadsafe(lambda: result.done() or result.set_result(value))
-
-        async with asyncio.timeout(POPUP_TIMEOUT):
-            await self.loaded.wait()
-            if not self.ready:
-                raise RuntimeError("The T3 Voice window is closed.")
-            await asyncio.to_thread(self.window.evaluate_js,
-                                    f"Promise.resolve().then(() => {code}).catch(e => ({{voiceError: String(e)}}))", resolve)
-            value = await result
-        if isinstance(value, dict) and "voiceError" in value:
-            raise RuntimeError(value["voiceError"])
-        return value
-
-    def toggle_mute(self):
-        self.muted = not self.muted
-        if not self.muted:
-            self.wake.set()
-        self.push()
-
-    def push(self):
-        if self.ready:
-            data = dict(state=self.state, note=self.note, title=self.title, account=self.account,
-                        accounts=[dict(name=name, limited=name in self.limited) for name in self.accounts],
-                        device=self.device, muted=self.muted, asleep=self.asleep, t0=self.t0, t1=self.t1,
-                        settings=self.settings, ranges=SETTINGS, voices=self.voices, mics=self.mics,
-                        thread=self.thread, threads=self.threads)
-            self.window.evaluate_js(f"update({json.dumps(data)})")
-
-
 def t3_cli_path():
     return os.environ.get("T3CODE_CLI_PATH", str(Path.home() / ".t3/bin/t3.cmd"))
 
@@ -923,176 +597,10 @@ class Calls:
             await cancel_tasks(*(task for task in (self.active, self.signing_in, media) if task))
 
 
-WIDTH = 240
-RADIUS = 12
-NOACTIVATE = 0x08000000
-user32 = ctypes.WinDLL("user32")
-user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
-user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
-user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
-user32.GetForegroundWindow.restype = wintypes.HWND
-user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-user32.GetDpiForWindow.argtypes = [wintypes.HWND]
-user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
-user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
-user32.LoadImageW.restype = wintypes.HANDLE
-user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-gdi32 = ctypes.WinDLL("gdi32")
-gdi32.CreateRoundRectRgn.restype = wintypes.HANDLE
-
-
-def set_icon(window):
-    """Show T3 Voice's icon on the taskbar and in Alt+Tab instead of Python's."""
-    handle = window.native.Handle.ToInt64()
-    path = str(Path(__file__).with_name("icon.ico"))
-    for kind, metric in ((0, 49), (1, 11)):  # ICON_SMALL at SM_CXSMICON, ICON_BIG at SM_CXICON
-        size = user32.GetSystemMetrics(metric)
-        icon = user32.LoadImageW(None, path, 1, size, size, 0x10)  # IMAGE_ICON, LR_LOADFROMFILE
-        user32.SendMessageW(handle, 0x80, kind, icon)  # WM_SETICON
-
-
-class Focus:
-    """The popup never takes keyboard focus, except while an account name is typed."""
-
-    def __init__(self, window):
-        self.window = window
-        self.previous = user32.GetForegroundWindow()
-
-    def set(self, allow):
-        handle = self.window.native.Handle.ToInt64()
-        style = user32.GetWindowLongPtrW(handle, -20)
-        user32.SetWindowLongPtrW(handle, -20, style & ~NOACTIVATE if allow else style | NOACTIVATE)
-        if allow:
-            self.previous = user32.GetForegroundWindow()
-            user32.SetForegroundWindow(handle)
-        elif user32.GetForegroundWindow() == handle:
-            user32.SetForegroundWindow(self.previous)
-
-
-class Api:
-    """Called by popup.html; underscore names stay hidden from the page."""
-
-    def __init__(self, view, calls):
-        self._view = view
-        self._calls = calls
-
-    def _run(self, coroutine):
-        asyncio.run_coroutine_threadsafe(coroutine, self._view.loop)
-
-    def toggle_mute(self):
-        self._view.loop.call_soon_threadsafe(self._view.toggle_mute)
-
-    def wake(self):
-        self._view.loop.call_soon_threadsafe(self._view.wake.set)
-
-    def hang_up(self):
-        self._run(self._calls.hang_up())
-
-    def audio_failed(self):
-        self._run(self._calls.hang_up("Audio disconnected. Check the microphone and call back."))
-
-    def call_back(self):
-        self._run(self._calls.call_back())
-
-    def choose_account(self, name):
-        self._run(self._calls.choose_account(name))
-
-    def remove_account(self, name):
-        self._run(self._calls.remove_account(name))
-
-    def add_account(self, name):
-        self._run(self._calls.add_account(name))
-
-    def list_threads(self):
-        self._run(self._calls.load_threads())
-
-    def switch_thread(self, thread):
-        self._view.loop.call_soon_threadsafe(self._calls.switch_thread, thread)
-
-    def change_setting(self, name, value):
-        self._view.loop.call_soon_threadsafe(self._calls.change, name, value)
-
-    def focusable(self, allow):
-        self._view.focus.set(allow)
-
-    def resize(self, width, height):
-        """Fit the window to the popup and clip it to its rounded corners."""
-        window = self._view.window
-        window.resize(width, height)
-        handle = window.native.Handle.ToInt64()
-        scale = user32.GetDpiForWindow(handle) / 96
-        corner = round(2 * RADIUS * scale)
-        shape = gdi32.CreateRoundRectRgn(0, 0, round(width * scale) + 1, round(height * scale) + 1, corner, corner)
-        user32.SetWindowRgn(handle, shape, True)
-
-    def close(self):
-        self._view.window.destroy()
-
-
-def restrict_popup(window, view):
-    """Grant only the local call's microphone request, without a WebView-wide media bypass."""
-    # pywebview loads these assemblies when it creates the Windows form.
-    from Microsoft.Web.WebView2.Core import CoreWebView2PermissionKind, CoreWebView2PermissionState
-
-    def navigate(_, args):
-        if args.Uri != window.real_url:
-            args.Cancel = True
-
-    def permission(sender, args):
-        args.State = CoreWebView2PermissionState.Deny
-        args.SavesInProfile = False
-        if (view.opening_mic and args.PermissionKind == CoreWebView2PermissionKind.Microphone
-                and sender.Source == window.real_url and urlsplit(args.Uri)[:2] == urlsplit(window.real_url)[:2]):
-            args.State = CoreWebView2PermissionState.Allow
-
-    def initialized(sender, args):
-        if args.IsSuccess:
-            sender.CoreWebView2.PermissionRequested += permission
-            sender.CoreWebView2.FrameNavigationStarting += navigate
-
-    browser = window.native.webview
-    browser.NavigationStarting += navigate
-    browser.CoreWebView2InitializationCompleted += initialized
-
-
 def popup(inbox):
-    # Our own taskbar identity, so Windows groups the popup apart from Python and uses its icon.
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("T3Voice.Popup")
-    loop = asyncio.new_event_loop()
-    view = View(loop)
-    calls = Calls(view, inbox.parent)
-    place = inbox.parent / "position.json"
-    x, y = webview.screens[0].width - WIDTH - 20, 40
-    position = read_json(place)
-    if isinstance(position, list) and len(position) == 2 and all(isinstance(n, int) for n in position):
-        saved_x, saved_y = position
-        if any(screen.x <= saved_x < screen.x + screen.width - 40 and screen.y <= saved_y < screen.y + screen.height - 40
-               for screen in webview.screens):
-            x, y = saved_x, saved_y
-    window = view.window = webview.create_window(
-        "T3 Voice", str(Path(__file__).with_name("ui") / "popup.html"), js_api=Api(view, calls),
-        width=WIDTH, height=120, x=x, y=y, min_size=(WIDTH, 40),
-        frameless=True, easy_drag=True, on_top=True, resizable=False, background_color="#12171e", focus=False)
-
-    def loaded():
-        view.ready = True
-        view.loop.call_soon_threadsafe(view.loaded.set)
-        view.focus.set(False)
-        set_icon(window)
-        view.push()
-
-    view.focus = Focus(window)
-    window.events.before_show += lambda: restrict_popup(window, view)
-    window.events.loaded += loaded
-    window.events.moved += lambda x, y: write_json(place, [x, y])
-    window.events.closed += lambda: setattr(view, "ready", False)
-    worker = threading.Thread(target=loop.run_until_complete, args=(calls.watch(inbox),))
-    worker.start()
-    webview.settings["ALLOW_FILE_URLS"] = False
-    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--autoplay-policy=no-user-gesture-required"
-    webview.start()
-    loop.call_soon_threadsafe(view.closed.set)
-    worker.join()
+    with asyncio.Runner() as runner:
+        view = View(runner.get_loop())
+        show_popup(view, Calls(view, inbox.parent), inbox)
 
 
 if __name__ == "__main__":
@@ -1101,7 +609,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     directory = Path(os.environ["LOCALAPPDATA"]) / "T3 Voice"
     directory.mkdir(exist_ok=True)
-    LOG = directory / "voice.log"
+    local_state.LOG = directory / "voice.log"
     inbox = directory / "thread.json"
     write_json(inbox, dict(thread=args.thread, cli=t3_cli_path(), launch=time_ns()))
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)

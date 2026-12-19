@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 import voice
+import voice_cli
 
 
 class CallTests(unittest.IsolatedAsyncioTestCase):
@@ -22,7 +23,7 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.calls.current = {"thread": "example", "cli": "t3.cmd", "mode": "full-access", "link": None}
         self.enterContext(patch("voice.thread_messages", return_value=([], 0)))
         self.log = Path(folder.name) / "voice.log"
-        self.enterContext(patch("voice.LOG", self.log))
+        self.enterContext(patch("local_state.LOG", self.log))
 
     async def test_timeout_leaves_the_popup_ready_to_call_back(self):
         with patch("voice.t3", side_effect=TimeoutError()):
@@ -134,7 +135,7 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         send.assert_not_awaited()
 
     async def test_provider_error_details_stay_out_of_log_and_popup(self):
-        codex = voice.Codex(Mock(stdout=asyncio.StreamReader(), wait=AsyncMock()))
+        codex = voice_cli.Codex(Mock(stdout=asyncio.StreamReader(), wait=AsyncMock()))
         self.addAsyncCleanup(codex.close)
         codex.events.put_nowait(("thread/realtime/error", {"message": "Bearer example-secret", "data": "private body"}))
         with self.assertRaises(RuntimeError) as error:
@@ -146,14 +147,14 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("example-secret", diagnostics)
         self.assertNotIn("private body", diagnostics)
         self.assertIn("connection lost", diagnostics)
-        self.assertIsInstance(voice.codex_error("Rate limit exceeded"), voice.CodexLimit)
+        self.assertIsInstance(voice_cli.codex_error("Rate limit exceeded"), voice.CodexLimit)
 
     async def test_cli_children_do_not_inherit_provider_keys(self):
         env = {"OPENAI_API_KEY": "test", "OTHER_API_KEY": "test", "CODEX_HOME": "wrong", "T3CODE_HOME": "local"}
         process = Mock(returncode=0, communicate=AsyncMock(return_value=(b"{}", b"")))
         with patch.dict(os.environ, env, clear=True), patch("asyncio.create_subprocess_exec", return_value=process) as run:
             await voice.t3("t3.cmd", "show", "example")
-            with patch("voice.Codex", return_value=AsyncMock()):
+            with patch("voice_cli.Codex", return_value=AsyncMock()):
                 async with voice.open_codex("account"):
                     pass
         for call in run.await_args_list:
@@ -167,7 +168,7 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         stream = asyncio.StreamReader()
         sent = asyncio.Event()
         process = Mock(stdout=stream, stdin=Mock(write=lambda data: sent.set(), drain=AsyncMock()), wait=AsyncMock())
-        codex = voice.Codex(process)
+        codex = voice_cli.Codex(process)
         self.addAsyncCleanup(codex.close)
         request = asyncio.create_task(codex.rpc("initialize", {}))
         await asyncio.wait_for(sent.wait(), 2)
@@ -181,9 +182,9 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stalled_codex_write_obeys_the_request_timeout(self):
         process = Mock(stdout=asyncio.StreamReader(), stdin=Mock(drain=asyncio.Event().wait), wait=AsyncMock())
-        codex = voice.Codex(process)
+        codex = voice_cli.Codex(process)
         self.addAsyncCleanup(codex.close)
-        with patch("voice.RPC_TIMEOUT", .05):
+        with patch("voice_cli.RPC_TIMEOUT", .05):
             task = asyncio.create_task(codex.rpc("initialize", {}))
             done, _ = await asyncio.wait({task}, timeout=1)
             if not done:
@@ -203,7 +204,7 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         async def session(home):
             yield codex
 
-        with patch("voice.open_codex", session), patch("voice.POPUP_TIMEOUT", .1):
+        with patch("voice.open_codex", session), patch("popup.POPUP_TIMEOUT", .1):
             with self.assertRaises(TimeoutError):
                 await voice.talk(self.calls.current, "test", self.view)
         self.view.window.destroy.assert_called_once()
