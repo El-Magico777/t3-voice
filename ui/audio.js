@@ -54,34 +54,26 @@ class Relay extends AudioWorkletProcessor {
   }
 }
 registerProcessor('relay', Relay);`;
-// The microphone is chosen by name: WebView2 gives devices new ids in every session.
-async function openMic(context, name) {
-  async function capture(deviceId) {
-    const stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, deviceId}});
-    // getUserMedia can finish after hang-up or even after the next call has started.
-    if (context !== audio) {
-      stream.getTracks().forEach(track => track.stop());
-      return;
-    }
-    input = stream;
-    const track = stream.getAudioTracks()[0];
-    track.enabled = false;
-    return track;
+async function capture(context, deviceId) {
+  const stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, deviceId}});
+  // getUserMedia can finish after hang-up or even after the next call has started.
+  if (context !== audio) {
+    stream.getTracks().forEach(track => track.stop());
+    return;
   }
-  if (!name) return capture();
-  let devices = await microphones();
-  if (context !== audio) return;
+  input = stream;
+  const track = stream.getAudioTracks()[0];
+  track.enabled = false;
+  return track;
+}
+async function availableMics(context) {
+  const devices = await microphones();
+  if (context !== audio || devices.some(device => device.label)) return devices;
   // WebView2 can hide labels until capture is allowed. Never route the probe into the call.
-  if (!devices.some(device => device.label)) {
-    const probe = await capture();
-    if (!probe) return;
-    try { devices = await microphones(); }
-    finally { probe.stop(); }
-    if (context !== audio) return;
-  }
-  const matches = devices.filter(device => device.label === name);
-  if (matches.length !== 1) throw Error('Choose an available microphone in Settings, then call back.');
-  return capture({exact: matches[0].id});
+  const probe = await capture(context);
+  if (!probe) return [];
+  try { return await microphones(); }
+  finally { probe.stop(); }
 }
 function setMuted(muted) {
   if (!outgoing) return;
@@ -101,7 +93,15 @@ async function start(muted, micName) {
   try {
     await context.resume();
     if (context !== audio) return;
-    const track = await openMic(context, micName);
+    // WebView2 changes device ids between sessions. Only a unique saved label is safe to select.
+    const devices = micName ? await availableMics(context) : [];
+    if (context !== audio) return;
+    const matches = devices.filter(device => device.label === micName);
+    if (micName && matches.length !== 1) {
+      hangUp();
+      return {device: null, mics: devices.map(d => d.label)};
+    }
+    const track = await capture(context, micName ? {exact: matches[0].id} : undefined);
     if (context !== audio) return;
     mic = track;
     mic.onended = () => { if (context === audio) audioFailed(); };
@@ -113,9 +113,11 @@ async function start(muted, micName) {
     relay.port.onmessage = () => { if (context === audio && mic.enabled) api().wake(); };
     relay.onprocessorerror = () => { if (context === audio) audioFailed(); };
     outgoing = audio.createMediaStreamDestination();
+    const choices = micName ? devices : await microphones();
+    if (context !== audio) return;
     setMuted(muted);
     audio.createMediaStreamSource(input).connect(relay).connect(outgoing);
-    return mic.label;
+    return {device: mic.label, mics: choices.map(d => d.label)};
   } catch (error) {
     if (context === audio) hangUp();
     throw error;

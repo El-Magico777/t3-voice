@@ -64,13 +64,27 @@ function popup() {
   return {context, devices, events, sent, frame};
 }
 
-test('a missing selected device never leaves the default microphone running', async () => {
+test('a missing selected device stops the probe and offers alternatives without opening them', async () => {
   const {context, devices} = popup();
   const probe = track('default');
   devices.getUserMedia = async () => stream(probe);
-  devices.enumerateDevices = async () => [];
-  await assert.rejects(context.start(false, 'unplugged'), /microphone/i);
+  let visible = false;
+  devices.enumerateDevices = async () => {
+    if (visible) return [{kind: 'audioinput', deviceId: 'desk', label: 'Desk'}];
+    visible = true;
+    return [];
+  };
+  const {device, mics} = await context.start(false, 'unplugged');
+  assert.equal(device, null);
+  assert.deepEqual([...mics], ['Desk']);
   assert.equal(probe.readyState, 'ended');
+});
+
+test('identical device names never select a microphone by guesswork', async () => {
+  const {context, devices} = popup();
+  devices.getUserMedia = () => assert.fail('Unexpected capture');
+  devices.enumerateDevices = async () => ['a', 'b'].map(deviceId => ({kind: 'audioinput', deviceId, label: 'Desk'}));
+  assert.equal((await context.start(false, 'Desk')).device, null);
 });
 
 test('a late microphone belongs to the hung-up call and cannot replace its successor', async () => {

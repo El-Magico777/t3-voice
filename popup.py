@@ -100,10 +100,15 @@ class View:
     async def start_audio(self):
         self.opening_mic = True
         try:
-            self.device = device_name(await self.js(f"start({json.dumps(self.muted)}, {json.dumps(self.settings['mic'])})"))
+            opened = await self.js(f"start({json.dumps(self.muted)}, {json.dumps(self.settings['mic'])})")
         finally:
             self.opening_mic = False
-        self.mics = [dict(id=mic["label"], label=device_name(mic["label"])) for mic in await self.js("microphones()")]
+        labels = opened["mics"]
+        self.mics = [dict(id=name, label=device_name(name)) for name in labels if name and labels.count(name) == 1]
+        if opened["device"] is None:
+            self.device = ""
+            raise RuntimeError("Choose an available microphone in Settings, then call back.")
+        self.device = device_name(opened["device"])
 
     async def stop_audio(self):
         if self.ready:

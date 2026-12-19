@@ -262,9 +262,7 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
 
         async def js(code):
             if code.startswith("start("):
-                return "Test microphone"
-            if code == "microphones()":
-                return []
+                return {"device": "Test microphone", "mics": ["Test microphone"]}
             if code == "connect()":
                 connecting.set()
                 try:
