@@ -252,7 +252,11 @@ async def talk(request, home, view):
         try:
             voices = (await codex.rpc("thread/realtime/listVoices", {}))["voices"]
             view.voices = voices.get("v3") or voices["v2"]
-            view.device = device_name(await view.js(f"start({json.dumps(view.muted)}, {json.dumps(view.settings['mic'])})"))
+            view.opening_mic = True
+            try:
+                view.device = device_name(await view.js(f"start({json.dumps(view.muted)}, {json.dumps(view.settings['mic'])})"))
+            finally:
+                view.opening_mic = False
             view.mics = [dict(id=mic["label"], label=device_name(mic["label"])) for mic in await view.js("microphones()")]
             await conversation(codex, voice, request, view)
         finally:
@@ -300,7 +304,6 @@ class Link:
                 return
             view = self.view
             view.wake.clear()
-            await view.js("relay.port.postMessage('hold')")
             sdp = await view.js("connect()")
             self.answer = asyncio.get_running_loop().create_future()
             chosen = {"voice": view.settings["voice"]} if view.settings["voice"] in view.voices else {}
@@ -309,8 +312,6 @@ class Link:
                 "transport":{"type":"webrtc","sdp":sdp}, "clientManagedHandoffs":True,
                 "includeStartupContext":False, "initialItems":[{"role":"developer","text":VOICE_ROLE}]})
             await view.js(f"accept({json.dumps(await asyncio.wait_for(self.answer, 30))})")
-            await view.js("output.muted = false")
-            await view.js("relay.port.postMessage('flow')")
             self.awake = True
             self.touch(RECHECK_AFTER)
             view.asleep = False
@@ -384,12 +385,6 @@ async def conversation(codex, voice, request, view):
                     requests.put_nowait(heard.strip())
                 heard = ""
 
-    async def sync_mic():
-        while True:
-            await view.mute_changed.wait()
-            view.mute_changed.clear()
-            await view.js(f"mic.enabled = {json.dumps(not view.muted)}")
-
     async def watch(awaitable):
         """Await something, but fail as soon as the Codex session or the voice connection fails."""
         task = asyncio.ensure_future(awaitable)
@@ -448,8 +443,7 @@ async def conversation(codex, voice, request, view):
                                                            "text":f"Agent progress, background only: {notes[0]}"})
             notes.pop(0)
 
-    view.mute_changed.set()
-    workers = (asyncio.create_task(listen()), asyncio.create_task(sync_mic()), asyncio.create_task(link.run()))
+    workers = (asyncio.create_task(listen()), asyncio.create_task(link.run()))
     try:
         await watch(link.wake())
         view.set("listening")
@@ -572,10 +566,10 @@ class View:
         self.thread = ""
         self.threads = None
         self.muted = False
+        self.opening_mic = False
         self.asleep = True
         self.live = False
         self.t0 = self.t1 = None
-        self.mute_changed = asyncio.Event()
         self.live_changed = asyncio.Event()
         self.wake = asyncio.Event()  # the user may start talking: speech heard or the microphone unmuted
         self.closed = asyncio.Event()
@@ -617,7 +611,6 @@ class View:
 
     def toggle_mute(self):
         self.muted = not self.muted
-        self.mute_changed.set()
         if not self.muted:
             self.wake.set()
         self.push()
@@ -740,9 +733,9 @@ class Calls:
         if not self.view.closed.is_set():
             self.active = asyncio.create_task(self.run({**self.current, "announce": announce}))
 
-    async def hang_up(self):
+    async def hang_up(self, note=""):
         async with self.transition:
-            self.view.set("ended")
+            self.view.set("ended", note)
             await self.stop()
 
     async def call_back(self, announce=False):
@@ -924,6 +917,9 @@ class Api:
     def hang_up(self):
         self._run(self._calls.hang_up())
 
+    def audio_failed(self):
+        self._run(self._calls.hang_up("Audio disconnected. Check the microphone and call back."))
+
     def call_back(self):
         self._run(self._calls.call_back())
 
@@ -962,6 +958,32 @@ class Api:
         self._view.window.destroy()
 
 
+def restrict_popup(window, view):
+    """Grant only the local call's microphone request, without a WebView-wide media bypass."""
+    # pywebview loads these assemblies when it creates the Windows form.
+    from Microsoft.Web.WebView2.Core import CoreWebView2PermissionKind, CoreWebView2PermissionState
+
+    def navigate(_, args):
+        if args.Uri != window.real_url:
+            args.Cancel = True
+
+    def permission(sender, args):
+        args.State = CoreWebView2PermissionState.Deny
+        args.SavesInProfile = False
+        if (view.opening_mic and args.PermissionKind == CoreWebView2PermissionKind.Microphone
+                and sender.Source == window.real_url and urlsplit(args.Uri)[:2] == urlsplit(window.real_url)[:2]):
+            args.State = CoreWebView2PermissionState.Allow
+
+    def initialized(sender, args):
+        if args.IsSuccess:
+            sender.CoreWebView2.PermissionRequested += permission
+            sender.CoreWebView2.FrameNavigationStarting += navigate
+
+    browser = window.native.webview
+    browser.NavigationStarting += navigate
+    browser.CoreWebView2InitializationCompleted += initialized
+
+
 def popup(inbox):
     # Our own taskbar identity, so Windows groups the popup apart from Python and uses its icon.
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("T3Voice.Popup")
@@ -978,7 +1000,7 @@ def popup(inbox):
     except FileNotFoundError:
         pass
     window = view.window = webview.create_window(
-        "T3 Voice", str(Path(__file__).with_name("popup.html")), js_api=Api(view, calls),
+        "T3 Voice", str(Path(__file__).with_name("ui") / "popup.html"), js_api=Api(view, calls),
         width=WIDTH, height=120, x=x, y=y, min_size=(WIDTH, 40),
         frameless=True, easy_drag=True, on_top=True, resizable=False, background_color="#12171e", focus=False)
 
@@ -990,13 +1012,14 @@ def popup(inbox):
         view.push()
 
     view.focus = Focus(window)
+    window.events.before_show += lambda: restrict_popup(window, view)
     window.events.loaded += loaded
     window.events.moved += lambda x, y: place.write_text(json.dumps([x, y]), encoding="utf-8")
     window.events.closed += lambda: setattr(view, "ready", False)
     worker = threading.Thread(target=loop.run_until_complete, args=(calls.watch(inbox),))
     worker.start()
-    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
-        "--use-fake-ui-for-media-stream --autoplay-policy=no-user-gesture-required")
+    webview.settings["ALLOW_FILE_URLS"] = False
+    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--autoplay-policy=no-user-gesture-required"
     webview.start()
     loop.call_soon_threadsafe(view.closed.set)
     worker.join()

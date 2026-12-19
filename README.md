@@ -51,7 +51,7 @@ If you only want the action, clone the repository and run `uv sync --locked` in 
 </tr>
 </table>
 
-- **Mute** with the microphone button. **Hang up** with the red button. Work your agent already started carries on.
+- **Mute** with the microphone button. This also discards audio waiting for the voice connection to return. Words already transcribed can still reach T3. **Hang up** with the red button. Work your agent already started carries on.
 - **Interrupt** an answer that is being told by simply talking.
 - **Switch threads** by clicking the title and picking one of your open threads, or with `/voice` in another thread. You can also ask your agent to move the call; it confirms the thread first. After a switch, T3 Voice says which thread you are talking to.
 - Videos and music that play on the PC pause during a call and resume when it ends.
@@ -72,7 +72,7 @@ The gear opens the settings.
 - **Hang up after quiet** (default 2 min). How long the call stays open without speech.
 - **Wait for T3** (default 3 min). After this, a slow answer stays in T3 and the popup keeps listening.
 - **Sleep when quiet** (beta, default off). An open call uses your limit even in silence or while muted. With this on, the call sleeps after 15 quiet seconds or when you mute, and wakes as soon as you talk. What you say while it reconnects is recorded and sent, so you don't have to repeat it. Voices in the room can wake it too.
-- **Voice** and **Microphone** apply from the next call.
+- **Voice** and **Microphone** apply from the next call. If the selected microphone is missing or several devices share its name, choose another microphone or **Windows default** and call back.
 
 <br clear="right">
 
@@ -107,7 +107,7 @@ You can also create the T3 sign-in code yourself, in T3 under Settings → Shari
 <details>
 <summary><b>How it works</b></summary>
 
-- `voice.py` starts `codex app-server` for the chosen account and opens a realtime v3 session with client-managed handoffs. The WebRTC call runs inside the popup, `popup.html` in WebView2, which handles the microphone, echo cancellation and playback.
+- `voice.py` starts `codex app-server` for the chosen account and opens a realtime v3 session with client-managed handoffs. The WebRTC call runs inside the popup in WebView2. `audio.js` handles the microphone, echo cancellation and playback.
 - Sleeping stops the realtime session with `thread/realtime/stop` and waking starts a new one on the same voice thread. The microphone and `codex app-server` stay open. An audio worklet sits between the microphone and the call. While the call sleeps, it detects speech and keeps the last half second of audio. It records what is said during the reconnect and sends the recording first, skipping quiet parts until it has caught up. The conversation itself lives in the T3 thread, so nothing is lost.
 - Other media is paused and resumed through Windows' media controls (`Windows.Media.Control`).
 - A finished sentence goes to T3 with `t3 thread send --wait --json`. While T3 works, the app reads the thread's finished agent messages through T3's MCP server (`t3_thread_read`) and gives them to the voice with `thread/realtime/appendText` as developer notes. The final answer is told with `thread/realtime/appendSpeech`.
