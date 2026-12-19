@@ -315,6 +315,7 @@ function tick() {
   $('tm').textContent = clock() && '· ' + clock();
   $('clock').textContent = clock();
 }
+window.chrome.webview.addEventListener('message', event => update(event.data));
 function update(next) {
   if (S.muted !== next.muted) setMuted(next.muted);
   S = next;

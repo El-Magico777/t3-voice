@@ -132,7 +132,17 @@ class View:
                         device=self.device, muted=self.muted, asleep=self.asleep, t0=self.t0, t1=self.t1,
                         settings=self.settings, ranges=SETTINGS, voices=self.voices, mics=self.mics,
                         thread=self.thread, threads=self.threads, threadError=self.thread_error)
-            self.window.evaluate_js(f"update({json.dumps(data)})")
+            # Status updates have no return value. Waiting for the renderer here
+            # would also block hang-up and the microphone cleanup timeout.
+            from System import Action
+            browser = self.window.native.webview
+            payload = json.dumps(data)
+
+            def deliver():
+                if self.ready and not browser.IsDisposed and browser.CoreWebView2.Source == self.window.real_url:
+                    browser.CoreWebView2.PostWebMessageAsJson(payload)
+
+            browser.BeginInvoke(Action(deliver))
 
 
 WIDTH = 240
