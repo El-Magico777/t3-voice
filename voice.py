@@ -1,6 +1,7 @@
 """Talk to a T3 thread using a personal Codex subscription."""
 import argparse
 import asyncio
+from collections import deque
 from contextlib import asynccontextmanager, suppress
 import ctypes
 from ctypes import wintypes
@@ -32,6 +33,8 @@ class CodexLimit(RuntimeError):
 
 
 LOG = None  # voice.log in the data folder, set at startup
+RPC_TIMEOUT = 25
+POPUP_TIMEOUT = 30
 
 
 def log(event, **details):
@@ -71,9 +74,10 @@ async def stop_cli(process):
     with suppress(OSError, subprocess.TimeoutExpired):
         await asyncio.to_thread(subprocess.run, [taskkill, "/PID", str(process.pid), "/T", "/F"],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=3)
+                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=3, env=child_env())
     if process.returncode is None:
-        process.kill()
+        with suppress(ProcessLookupError):
+            process.kill()
     with suppress(TimeoutError):
         await asyncio.wait_for(process.wait(), 1)
 
@@ -105,8 +109,9 @@ class Codex:
         key = self.serial
         response = self.requests[key] = asyncio.get_running_loop().create_future()
         try:
-            await self.send(dict(id=key, method=method, params=params))
-            return await asyncio.wait_for(response, 25)
+            async with asyncio.timeout(RPC_TIMEOUT):
+                await self.send(dict(id=key, method=method, params=params))
+                return await response
         finally:
             self.requests.pop(key)
 
@@ -133,6 +138,8 @@ class Codex:
 
     async def event(self):
         while True:
+            if self.reader.done() and self.events.empty():
+                raise RuntimeError("The Codex connection closed.")
             method, body = await self.events.get()
             if method == "thread/realtime/closed" and self.stopped and not self.stopped.done():
                 self.stopped.set_result(None)
@@ -261,7 +268,12 @@ async def talk(request, home, view):
             await conversation(codex, voice, request, view)
         finally:
             if view.ready:
-                await view.js("hangUp()")
+                try:
+                    await asyncio.wait_for(view.js("hangUp()"), 3)
+                except (TimeoutError, RuntimeError, webview.errors.WebViewException):
+                    # A stuck renderer must not keep recording an ended call.
+                    view.ready = False
+                    view.window.destroy()
             try:
                 await asyncio.wait_for(codex.rpc("thread/realtime/stop", {"threadId":voice}), 5)
             except (RuntimeError, OSError, TimeoutError):
@@ -321,16 +333,17 @@ class Link:
         """With the sleep setting on, sleep when the call is quiet or muted; wake when the user speaks or unmutes."""
         view = self.view
         while True:
-            quiet = asyncio.get_running_loop().time() - self.heard > self.quiet
-            if self.awake and not self.busy and view.settings["sleep"] == "on" and (view.muted or quiet):
-                async with self.lock:
+            async with self.lock:
+                # Speech or a reply can arrive while a progress note holds this lock.
+                quiet = asyncio.get_running_loop().time() - self.heard > self.quiet
+                if self.awake and not self.busy and view.settings["sleep"] == "on" and (view.muted or quiet):
                     self.awake = False
                     view.asleep = True
                     view.push()
                     await view.js("rest()")
                     await self.codex.stop_realtime(self.voice)
                     log("voice asleep")
-            elif not self.awake and not view.muted and view.wake.is_set():
+            if not self.awake and not view.muted and view.wake.is_set():
                 await self.wake()
             else:
                 view.wake.clear()  # Speech or unmuting only wakes a sleeping, unmuted call.
@@ -345,23 +358,28 @@ async def conversation(codex, voice, request, view):
     handoff_request is not a send: it fires on short thinking pauses and would split a sentence.
     Requests spoken while T3 works steer the running T3 turn at once. Speaking during a reply interrupts it.
     """
+    loop = asyncio.get_running_loop()
     speaking = False
+    spoke = 0
     requests = asyncio.Queue()
     answered = asyncio.Event()
-    notes = []  # agent progress not yet given to the voice, as it was asleep
+    notes = deque()  # progress to deliver when the voice wakes
     link = Link(codex, voice, view)
 
     async def listen():
-        nonlocal speaking
-        heard, spoke = "", 0
+        nonlocal speaking, spoke
+        heard = ""
         while True:
             try:
-                wait = max(0, spoke + view.settings["quiet"] - asyncio.get_running_loop().time()) if heard else None
+                wait = max(0, spoke + view.settings["quiet"] - loop.time()) if heard else None
                 method, data = await asyncio.wait_for(codex.event(), wait)
             except TimeoutError:
                 method, data = "silence", {}
+            if data.get("threadId", voice) != voice:
+                continue
             if method == "thread/realtime/sdp":
-                link.answer.set_result(data["sdp"])
+                if link.answer is not None and not link.answer.done():
+                    link.answer.set_result(data["sdp"])
                 continue
             if method == "thread/realtime/transcript/delta" and data.get("role") == "user":
                 link.touch()
@@ -369,7 +387,7 @@ async def conversation(codex, voice, request, view):
                     speaking = False
                     answered.set()
                 heard += data["delta"]
-                spoke = asyncio.get_running_loop().time()
+                spoke = loop.time()
                 continue
             if method == "thread/realtime/transcript/delta" and data.get("role") == "assistant":
                 link.touch()  # the voice is talking: do not let the call sleep
@@ -377,7 +395,7 @@ async def conversation(codex, voice, request, view):
                 log("voice said", speaking=speaking, chars=len(data.get("text") or ""))
                 answered.set()
             if method == "thread/realtime/itemAdded" and data["item"]["type"] == "handoff_request":
-                log("handoff", after=round(asyncio.get_running_loop().time() - spoke, 2) if heard else None,
+                log("handoff", after=round(loop.time() - spoke, 2) if heard else None,
                     chars=len(heard.strip()))
             if method == "silence":
                 if re.search(r"\w", heard):
@@ -385,113 +403,119 @@ async def conversation(codex, voice, request, view):
                     requests.put_nowait(heard.strip())
                 heard = ""
 
-    async def watch(awaitable):
-        """Await something, but fail as soon as the Codex session or the voice connection fails."""
-        task = asyncio.ensure_future(awaitable)
-        try:
-            done, _ = await asyncio.wait((*workers, task), return_when=asyncio.FIRST_COMPLETED)
-            for worker in workers:
-                if worker in done:
-                    worker.result()
-            return task.result()
-        finally:
-            if not task.done():
-                await cancel_tasks(task)
+    async def give_notes():
+        while notes:
+            text = notes.popleft()
+            await codex.rpc("thread/realtime/appendText", {
+                "threadId": voice, "role": "developer", "text": f"Agent progress, background only: {text}"})
 
     async def speak(text):
         nonlocal speaking
         link.busy += 1
-        await watch(link.wake())
-        view.set("speaking")
         try:
+            await link.wake()
+            view.set("speaking")
+            await give_notes()
             answered.clear()
             speaking = True
-            await give_notes()
             log("speaking", chars=len(text))
-            await codex.rpc("thread/realtime/appendSpeech", {"threadId":voice,"text":text})
-            # The voice reports a finished part, or nothing at all; this wait only ends the "speaking" state.
+            await codex.rpc("thread/realtime/appendSpeech", {"threadId": voice, "text": text})
+            # A missing completion only ends the speaking indicator, not the call.
             with suppress(TimeoutError):
-                await watch(asyncio.wait_for(answered.wait(), 120))
+                await asyncio.wait_for(answered.wait(), 120)
         finally:
             speaking = False
             link.busy -= 1
             link.touch()
 
-    async def follow(position):
-        """Pass the agent's messages that finished since the position to the voice as quiet background,
-        so it can tell how the work goes when asked. Returns where to continue, or None when the thread
-        cannot be followed."""
-        def read():
-            try:
-                return thread_messages(request["link"], request["thread"], position)
-            except (RuntimeError, OSError, KeyError, TypeError) as error:
-                log("thread not followed", reason=type(error).__name__)
-                return None
-        found = await watch(asyncio.to_thread(read))
-        if found is None:
+    async def read_progress(position):
+        try:
+            async with asyncio.timeout(5):
+                return await asyncio.to_thread(thread_messages, request["link"], request["thread"], position)
+        except (RuntimeError, OSError, KeyError, TypeError, ValueError) as error:
+            log("thread not followed", reason=type(error).__name__)
             return None
-        texts, after = found
-        notes.extend(texts)
-        async with link.lock:  # the voice cannot fall asleep while it gets the notes
-            if link.awake:  # a sleeping voice gets them when it wakes to speak; waking it here would use the limit
-                await give_notes()
-        return after
 
-    async def give_notes():
-        while notes:
-            await codex.rpc("thread/realtime/appendText", {"threadId":voice, "role":"developer",
-                                                           "text":f"Agent progress, background only: {notes[0]}"})
-            notes.pop(0)
+    async def follow(position, reply):
+        """Optional progress must never hold up a new utterance or a finished answer."""
+        while position is not None:
+            await asyncio.sleep(FOLLOW_EVERY)
+            found = await read_progress(position)
+            if found is None or reply.done():
+                return
+            texts, position = found
+            async with link.lock:
+                if reply.done():
+                    return
+                notes.extend(texts)
+                if link.awake:
+                    await give_notes()
 
-    workers = (asyncio.create_task(listen()), asyncio.create_task(link.run()))
-    try:
-        await watch(link.wake())
+    async def wait_for_speech(pending):
+        started = loop.time()
+        while not pending.done():
+            remaining = max(started, spoke) + view.settings["idle"] * 60 - loop.time()
+            if remaining <= 0:
+                await speak("It has been quiet for a while. Hanging up.")
+                raise RuntimeError(f"Hung up after {view.settings['idle']:g} quiet minutes")
+            await asyncio.wait({pending}, timeout=remaining)
+        return pending.result()
+
+    async def play_reply(reply):
+        try:
+            result = reply.result()
+        except TimeoutError:
+            result = {}  # T3 keeps working. Its answer stays in the thread.
+        text = result.get("reply")
+        if result.get("threadId") != request["thread"] or result.get("status") != "completed" or not text:
+            view.set("listening", "Answer is in T3")
+        elif len(text.encode()) > 3960:
+            view.set("listening", "Long answer is in T3")
+        else:
+            await speak(text)
+            view.set("listening")
+
+    async def respond():
+        await link.wake()
         view.set("listening")
         if request.get("announce"):
             await speak(f"Connected to {view.title}.")
             view.set("listening")
-        while True:
-            try:
-                spoken = await watch(asyncio.wait_for(requests.get(), view.settings["idle"] * 60))
-            except TimeoutError:
-                await speak("It has been quiet for a while. Hanging up.")
-                raise RuntimeError(f"Hung up after {view.settings['idle']:g} quiet minutes")
-            view.set("thinking")
-            notes.clear()  # progress of an earlier turn whose answer was not spoken
-            position = await follow(None)
 
-            def next_check():  # never finishes when the thread cannot be followed
-                if position is None:
-                    return asyncio.get_running_loop().create_future()
-                return asyncio.create_task(asyncio.sleep(FOLLOW_EVERY))
-            reply = asyncio.create_task(t3(request["cli"], "send", "--wait", "--json", request["thread"], "-",
-                                           speech=(AGENT_NOTE + spoken).encode(), timeout=view.settings["wait"] * 60))
-            extra = asyncio.create_task(requests.get())
-            check = next_check()
-            try:
-                while True:
-                    await watch(asyncio.wait({reply, extra, check}, return_when=asyncio.FIRST_COMPLETED))
-                    if extra.done():
-                        await watch(steer(request["link"], request["thread"], extra.result()))
-                        extra = asyncio.create_task(requests.get())
-                    if check.done() and not reply.done():  # the final answer is spoken, not given as a note
-                        position = await follow(position)
-                        check = next_check()
-                    if reply.done():
-                        break
-            finally:
-                await cancel_tasks(reply, extra, check)
-            try:
-                result = reply.result()
-            except TimeoutError:
-                result = {}  # T3 keeps working; its answer stays in the thread.
-            if result.get("threadId") != request["thread"] or result.get("status") != "completed" or not result.get("reply"):
-                view.set("listening", "Answer is in T3")
-            elif len(result["reply"].encode()) > 3960:
-                view.set("listening", "Long answer is in T3")
-            else:
-                await speak(result["reply"])
-            view.set("thinking" if requests.qsize() else "listening", "" if requests.qsize() else view.note)
+        # Keep the next queue read across replies. If both finish together, the words
+        # belong to the next turn and must not disappear during cleanup of the last one.
+        pending = asyncio.create_task(requests.get())
+        try:
+            while True:
+                spoken = await wait_for_speech(pending)
+                view.set("thinking")
+                notes.clear()
+                baseline = await read_progress(None)
+                reply = asyncio.create_task(t3(request["cli"], "send", "--wait", "--json", request["thread"], "-",
+                                               speech=(AGENT_NOTE + spoken).encode(), timeout=view.settings["wait"] * 60))
+                progress = asyncio.create_task(follow(baseline[1] if baseline else None, reply))
+                pending = asyncio.create_task(requests.get())
+                watching = {reply, progress}
+                try:
+                    while not reply.done():
+                        done, _ = await asyncio.wait(watching | {pending}, return_when=asyncio.FIRST_COMPLETED)
+                        if progress in done:
+                            progress.result()
+                            watching.remove(progress)
+                        if pending in done and not reply.done():
+                            await steer(request["link"], request["thread"], pending.result())
+                            pending = asyncio.create_task(requests.get())
+                finally:
+                    await cancel_tasks(reply, progress)
+                await play_reply(reply)
+        finally:
+            await cancel_tasks(pending)
+
+    workers = (asyncio.create_task(listen()), asyncio.create_task(link.run()), asyncio.create_task(respond()))
+    try:
+        done, _ = await asyncio.wait(workers, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
     finally:
         await cancel_tasks(*workers)
 
@@ -594,17 +618,18 @@ class View:
 
     async def js(self, code):
         """Run JavaScript in the popup and await its result, also when that is a promise."""
-        await self.loaded.wait()
-        if not self.ready:
-            raise RuntimeError("The T3 Voice window is closed.")
         result = self.loop.create_future()
 
         def resolve(value):
             self.loop.call_soon_threadsafe(lambda: result.done() or result.set_result(value))
 
-        await asyncio.to_thread(self.window.evaluate_js,
-                                f"Promise.resolve().then(() => {code}).catch(e => ({{voiceError: String(e)}}))", resolve)
-        value = await result
+        async with asyncio.timeout(POPUP_TIMEOUT):
+            await self.loaded.wait()
+            if not self.ready:
+                raise RuntimeError("The T3 Voice window is closed.")
+            await asyncio.to_thread(self.window.evaluate_js,
+                                    f"Promise.resolve().then(() => {code}).catch(e => ({{voiceError: String(e)}}))", resolve)
+            value = await result
         if isinstance(value, dict) and "voiceError" in value:
             raise RuntimeError(value["voiceError"])
         return value
@@ -661,6 +686,8 @@ class Calls:
         elif name not in ("voice", "mic", "appearance", "light", "dark", "sleep") or not isinstance(value, str):
             return
         view.settings[name] = value
+        if name == "sleep" and value == "off" and view.live and view.asleep:
+            view.wake.set()
         if save:
             self.settings.write_text(json.dumps(view.settings), encoding="utf-8")
         view.push()

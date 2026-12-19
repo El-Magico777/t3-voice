@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import threading
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -82,6 +83,37 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(codex.rpc("thread/realtime/stop", {}), 2)
         with self.assertRaisesRegex(RuntimeError, "connection closed"):
             await asyncio.wait_for(codex.event(), 2)
+
+    async def test_stalled_codex_write_obeys_the_request_timeout(self):
+        process = Mock(stdout=asyncio.StreamReader(), stdin=Mock(drain=asyncio.Event().wait), wait=AsyncMock())
+        codex = voice.Codex(process)
+        self.addAsyncCleanup(codex.close)
+        with patch("voice.RPC_TIMEOUT", .05):
+            task = asyncio.create_task(codex.rpc("initialize", {}))
+            done, _ = await asyncio.wait({task}, timeout=1)
+            if not done:
+                await voice.cancel_tasks(task)
+                self.fail("Writing the request blocked past the Codex timeout")
+            with self.assertRaises(TimeoutError):
+                task.result()
+
+    async def test_unresponsive_popup_is_closed_if_microphone_release_cannot_be_confirmed(self):
+        self.view.ready = True
+        self.view.loaded.set()
+        self.view.window = Mock()  # never calls the JavaScript completion callback
+        codex = Mock(rpc=AsyncMock(return_value={
+            "account": {"type": "chatgpt"}, "thread": {"id": "test"}, "voices": {"v3": ["sol"]}}))
+
+        @asynccontextmanager
+        async def session(home):
+            yield codex
+
+        with patch("voice.open_codex", session), patch("voice.POPUP_TIMEOUT", .1):
+            with self.assertRaises(TimeoutError):
+                await voice.talk(self.calls.current, "test", self.view)
+        self.view.window.destroy.assert_called_once()
+        self.assertFalse(self.view.opening_mic)
+        codex.rpc.assert_awaited_with("thread/realtime/stop", {"threadId": "test"})
 
     async def test_two_callbacks_during_shutdown_leave_only_one_call(self):
         running = set()
@@ -190,6 +222,69 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await asyncio.wait_for(sent.get(), 2)).endswith(b"Look at my voice app."))
             await self.calls.hang_up()
 
+    async def test_progress_read_cannot_hold_up_steering_or_the_final_reply(self):
+        incoming, spoken = asyncio.Queue(), asyncio.Queue()
+        reading, release = threading.Event(), threading.Event()
+        finish = asyncio.Event()
+
+        def messages(path, thread, position):
+            if position is None:
+                return [], 0
+            reading.set()
+            release.wait(5)
+            return ["Stale progress"], 1
+
+        async def send(*args, **kwargs):
+            await finish.wait()
+            return {"threadId": "example", "status": "completed", "reply": "Done"}
+
+        async def rpc(method, params):
+            spoken.put_nowait((method, params["text"]))
+
+        async def steer(path, thread, text):
+            self.assertEqual((thread, text), ("example", "And this"))
+            finish.set()
+
+        self.view.settings["quiet"] = .05
+        self.view.js = AsyncMock()
+        request = {**self.calls.current, "link": None}
+        with patch("voice.thread_messages", messages), patch("voice.t3", send), patch("voice.steer", steer), \
+                patch("voice.FOLLOW_EVERY", .01), patch.object(voice.Link, "wake", new_callable=AsyncMock):
+            self.calls.active = asyncio.create_task(
+                voice.conversation(Mock(event=incoming.get, rpc=rpc), "voice", request, self.view))
+            try:
+                incoming.put_nowait(("thread/realtime/transcript/delta", {"role": "user", "delta": "Start"}))
+                self.assertTrue(await asyncio.to_thread(reading.wait, 2))
+                incoming.put_nowait(("thread/realtime/transcript/delta", {"role": "user", "delta": "And this"}))
+                self.assertEqual(await asyncio.wait_for(spoken.get(), 2), ("thread/realtime/appendSpeech", "Done"))
+            finally:
+                release.set()
+                await self.calls.hang_up()
+
+    async def test_quiet_timer_restarts_while_a_sentence_is_still_being_dictated(self):
+        incoming, sent = asyncio.Queue(), asyncio.Queue()
+        self.view.settings.update(idle=.6 / 60, quiet=.4)
+
+        async def send(*args, speech, timeout):
+            sent.put_nowait(speech)
+            await asyncio.Future()
+
+        async def rpc(method, params):
+            sent.put_nowait(params["text"])
+
+        with patch("voice.t3", send), patch.object(voice.Link, "wake", new_callable=AsyncMock):
+            self.calls.active = asyncio.create_task(
+                voice.conversation(Mock(event=incoming.get, rpc=rpc), "voice", self.calls.current, self.view))
+            try:
+                incoming.put_nowait(("thread/realtime/transcript/delta", {"role": "user", "delta": "Keep"}))
+                await asyncio.sleep(.15)
+                incoming.put_nowait(("thread/realtime/transcript/delta", {"role": "user", "delta": " on"}))
+                await asyncio.sleep(.15)
+                incoming.put_nowait(("thread/realtime/transcript/delta", {"role": "user", "delta": " going"}))
+                self.assertEqual(await asyncio.wait_for(sent.get(), 2), (voice.AGENT_NOTE + "Keep on going").encode())
+            finally:
+                await self.calls.hang_up()
+
     async def test_progress_is_quiet_background_and_the_final_answer_is_spoken_once(self):
         incoming, calls = asyncio.Queue(), []
         thread = ["Old message."]  # the agent's messages, oldest first
@@ -199,12 +294,16 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
             return ([], len(thread)) if after is None else (thread[after:], len(thread))
 
         async def rpc(method, params):
+            if method == "thread/realtime/start":
+                for _ in range(2):
+                    incoming.put_nowait(("thread/realtime/sdp", {"sdp": "answer", "threadId": "voice"}))
             if method.startswith("thread/realtime/append"):
                 calls.append((method, params.get("role"), params["text"]))
             if method == "thread/realtime/appendSpeech":
                 incoming.put_nowait(("thread/realtime/transcript/done", {"role": "assistant", "text": "Told."}))
 
         async def send(cli, *args, speech, timeout):
+            self.assertEqual(speech, (voice.AGENT_NOTE + "A question").encode())
             thread.append("Looking at the code first.")
             await finished.wait()
             thread.append("The final answer.")
@@ -212,9 +311,10 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
 
         self.view.js = AsyncMock()
         self.view.settings["quiet"] = 0.5
+        incoming.put_nowait(("thread/realtime/transcript/delta", {"threadId": "other", "role": "user", "delta": "Wrong"}))
         incoming.put_nowait(("thread/realtime/transcript/delta", {"role": "user", "delta": "A question"}))
         with patch("voice.t3", send), patch("voice.thread_messages", thread_messages), \
-                patch("voice.FOLLOW_EVERY", .05), patch.object(voice.Link, "wake", new_callable=AsyncMock):
+                patch("voice.FOLLOW_EVERY", .05):
             self.calls.active = asyncio.create_task(
                 voice.conversation(Mock(event=incoming.get, rpc=rpc), "voice", {**self.calls.current, "link": None}, self.view))
             for _ in range(40):

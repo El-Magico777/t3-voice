@@ -109,8 +109,10 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
     def test_local_requests_do_not_follow_redirects(self):
         class Redirect(BaseHTTPRequestHandler):
             def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
                 self.send_response(302)
                 self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
                 self.end_headers()
 
             def log_message(self, *args):
