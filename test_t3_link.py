@@ -16,6 +16,8 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import urllib.request
 
 import t3_link
+from t3_call import ThreadCall
+from test_t3_call import Thread
 
 
 class LinkTests(unittest.IsolatedAsyncioTestCase):
@@ -104,6 +106,17 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
                     await task
         self.assertEqual(t3_link.read_link(self.path), self.link)
 
+    async def test_server_change_during_sign_in_does_not_exchange_the_code(self):
+        with patch.object(t3_link, "local_request") as exchange:
+            task, redirect, state = await self.open_sign_in()
+            client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            self.runtime.write_text('{"origin":"http://127.0.0.1:3210"}', encoding="utf-8")
+            callback = redirect + "?" + urlencode({"state": state, "code": "test-code"})
+            with await asyncio.to_thread(client.open, callback, timeout=3):
+                with self.assertRaises(t3_link.VoiceError):
+                    await asyncio.wait_for(task, 3)
+            exchange.assert_not_called()
+
     async def test_hangup_during_handshake_never_dispatches_a_late_steer(self):
         entered, release = threading.Event(), threading.Event()
         methods = []
@@ -117,7 +130,15 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(t3_link, "post_json", side_effect=send), ThreadPoolExecutor(2) as pool:
             asyncio.get_running_loop().set_default_executor(pool)
-            task = asyncio.create_task(t3_link.steer(self.path, "example", "private speech"))
+            server = Thread()
+
+            def request(path, tool, args, **kwargs):
+                if tool == "t3_thread_send":
+                    return t3_link.mcp(path, tool, args, **kwargs)
+                return server.mcp(path, tool, args, **kwargs)
+
+            call = ThreadCall(self.path, "a", request, mode="auto", wait_seconds=180, prefix="")
+            task = asyncio.create_task(call.send("private speech"))
             self.assertTrue(await asyncio.to_thread(entered.wait, 3))
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
@@ -175,14 +196,125 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
                 t3_link.mcp(self.path, "t3_thread_list", {})
         self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), new_link)
 
-    def test_skip_withdrawn_messages_and_refuse_progress_from_a_different_thread(self):
-        page = {"thread": {"threadId": "example", "runtimeMode": "auto"}, "items": [
-            {"position": 1, "type": "assistant_message", "status": "cancelled", "text": ""},
-            {"position": 2, "type": "assistant_message", "status": "completed", "text": "Progress"},
-            {"position": 3, "type": "assistant_message", "status": "running", "text": "Partial"}]}
-        with patch.object(t3_link, "mcp", return_value=page):
-            self.assertEqual(t3_link.thread_messages(self.path, "example", 0, "auto"), (["Progress"], 2))
-            with self.assertRaises(RuntimeError):
-                t3_link.thread_messages(self.path, "other", 0, "full-access")
+    async def test_revocation_after_a_draft_blocks_the_send_without_a_cli_fallback(self):
+        server = Thread()
+        tools = []
+
+        def post(url, body, headers):
+            if body["method"] != "tools/call":
+                return {}
+            name, args = body["params"]["name"], body["params"]["arguments"]
+            tools.append(name)
+            return {"result": {"structuredContent": server.mcp(None, name, args)}}
+
+        call = ThreadCall(self.path, "a", t3_link.mcp, mode="auto", wait_seconds=180, prefix="")
+        with patch("t3_link.post_json", post):
+            await call.poll()
+            self.save({**self.link, "can_send": False})
             with self.assertRaises(t3_link.LinkDenied):
-                t3_link.thread_messages(self.path, "example", 0, "approval-required")
+                await call.send("Example")
+        self.assertEqual(tools, ["t3_thread_read", "t3_project_list"])
+        self.assertFalse(server.sent)
+
+    def test_expired_or_replaced_link_stops_an_upload_even_after_preparation(self):
+        for stage in ("prepared", "uploaded"):
+            for change in ({"expires": 0}, {"token": "replacement"}, {"can_send": False}):
+                self.save(self.link)
+                calls = []
+
+                def post(url, body, headers):
+                    if body["method"] != "tools/call":
+                        return {}
+                    calls.append(body["params"]["name"])
+                    if stage == "prepared":
+                        self.save({**self.link, **change})
+                    prepared = dict(attachmentId="pending", relativeUrl="/api/attachments/upload/demo.signature")
+                    return {"result": {"structuredContent": prepared}}
+
+                with self.subTest(stage=stage, change=change), patch("t3_link.post_json", post), \
+                        patch("t3_link.upload_png", side_effect=lambda *args: self.save({**self.link, **change})) as upload:
+                    with self.assertRaises(t3_link.LinkDenied):
+                        t3_link.mcp(self.path, "t3_thread_send_attachments", {"threadId": "a"},
+                                    image=b"example", still_current=lambda: True)
+                    self.assertEqual(upload.call_count, int(stage == "uploaded"))
+                    self.assertEqual(calls, ["t3_attachment_prepare_upload"])
+
+    def test_server_change_during_handshake_stops_dispatch_to_the_old_origin(self):
+        methods = []
+
+        def post(url, body, headers):
+            methods.append(body["method"])
+            self.runtime.write_text('{"origin":"http://127.0.0.1:3210"}', encoding="utf-8")
+            return {}
+
+        with patch("t3_link.post_json", post), self.assertRaises(t3_link.LinkDenied):
+            t3_link.mcp(self.path, "t3_thread_send", {"threadId": "a", "message": "Test"})
+        self.assertEqual(methods, ["initialize"])
+
+    async def test_cancelling_during_link_setup_stops_the_actual_write(self):
+        link = self.path
+        for tool in ("t3_thread_send", "t3_pending_request"):
+            sent, active = [], True
+
+            def post(url, body, headers):
+                nonlocal active
+                if body["method"] == "notifications/initialized":
+                    active = False
+                if body["method"] == "tools/call":
+                    sent.append(body)
+                return {"result": {}}
+
+            with patch("t3_link.post_json", post):
+                self.assertIsNone(t3_link.mcp(link, tool, {}, still_current=lambda: active))
+            self.assertFalse(sent)
+
+    def test_screenshot_is_one_message_or_discarded_without_a_text_fallback(self):
+        link = self.path
+        image = b"example PNG"
+        url = "/api/attachments/upload/example.signature"
+        message = {"threadId": "a", "message": "What is this?", "clientRequestId": "example"}
+        info = dict(type="image", name="window.png", mimeType="image/png", sizeBytes=len(image))
+        prepare, send, discard = "t3_attachment_prepare_upload", "t3_thread_send_attachments", "t3_attachment_discard"
+        for case in ("success", "foreign", "cancel", "redirect", "uncertain"):
+            requests = []
+            active = True
+
+            def post(origin, body, headers):
+                if body["method"] == "initialize":
+                    return {"_session": "local"}
+                if body["method"] != "tools/call":
+                    return {}
+                self.assertEqual(headers["Mcp-Session-Id"], "local")
+                params = body["params"]
+                requests.append((params["name"], params["arguments"]))
+                if params["name"] == send and case == "uncertain":
+                    raise TimeoutError
+                relative = "//elsewhere.invalid/file" if case == "foreign" else url
+                return {"result": {"structuredContent": dict(attachmentId="pending", relativeUrl=relative)}}
+
+            def upload(*args):
+                nonlocal active
+                if case == "cancel":
+                    active = False
+
+            with self.subTest(case=case), patch("t3_link.post_json", post), patch("t3_link.http.client.HTTPConnection") as http:
+                client = http.return_value
+                client.request.side_effect = upload
+                client.getresponse.return_value.__enter__.return_value.status = 302 if case == "redirect" else 204
+                try:
+                    t3_link.mcp(link, send, message, image=image, still_current=lambda: active)
+                    self.assertIn(case, ("success", "cancel"))
+                except t3_link.ImageUploadError:
+                    self.assertIn(case, ("foreign", "redirect"))
+                except TimeoutError:
+                    self.assertEqual(case, "uncertain")
+                if case == "foreign":
+                    http.assert_not_called()
+                else:
+                    client.request.assert_called_once_with("POST", url, image, {"Content-Type": "image/png"})
+                expected = [(prepare, {"upload": info})]
+                if case in ("success", "uncertain"):
+                    expected.append((send, dict(message, attachments=[dict(info, id="pending")])))
+                if case != "success":
+                    expected.append((discard, {"attachmentId": "pending"}))
+                self.assertEqual(requests, expected)

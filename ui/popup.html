@@ -2,119 +2,218 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline'; worker-src blob:; base-uri 'none'; form-action 'none'">
 <style>
 /* Colours come from the chosen T3 theme; applyTheme() sets them on :root. */
 *{box-sizing:border-box}
-html,body{margin:0;background:var(--canvas);overflow:hidden;font-family:"Inter Variable","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;user-select:none;cursor:default}
-svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-
-.pop{position:relative;width:100%;color:var(--text);border-radius:12px;overflow:hidden;background:var(--canvas);border:1px solid var(--border);
-  transition:opacity .3s,transform .3s}
+[hidden]{display:none!important}
+html,body{margin:0;background:var(--canvas);overflow:hidden;font:12px/1.4 "Inter Variable","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;user-select:none;cursor:default}
+button,input{font:inherit;color:inherit}
+button{border:0;background:none;padding:0;cursor:pointer;border-radius:6px}
+button:disabled{opacity:.55;cursor:default}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+*{scrollbar-width:thin;scrollbar-color:var(--input) transparent}
+.pop{--link:color-mix(in srgb,var(--accent) 78%,var(--text));position:relative;width:100%;color:var(--text);border-radius:12px;overflow:hidden;background:var(--canvas);border:1px solid var(--border);transition:opacity .3s,transform .3s}
 .pop.gone{opacity:0;transform:translateY(-8px) scale(.97);pointer-events:none}
-.orb{--c:var(--accent);width:22px;height:22px;flex:none;display:grid;place-items:center;margin:0 2px}
-.bars{display:flex;gap:2px;align-items:center;height:14px}
-.bars i{width:2px;border-radius:2px;background:var(--c);height:30%;animation:wave 1s ease-in-out infinite}
-.bars i:nth-child(2){animation-delay:-.2s}.bars i:nth-child(3){animation-delay:-.45s}.bars i:nth-child(4){animation-delay:-.1s}.bars i:nth-child(5){animation-delay:-.6s}
-@keyframes wave{0%,100%{height:25%}50%{height:100%}}
-.top{display:flex;align-items:center;gap:6px;padding:10px 8px 0 12px}
-.pick-thread{all:unset;flex:1;min-width:0;display:flex;align-items:center;gap:4px;cursor:pointer;border-radius:6px}
-.pick-thread svg{width:11px;height:11px;flex:none;color:var(--muted)}
-.title{min-width:0;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.threads{display:none;position:absolute;left:8px;right:8px;top:32px;z-index:3;padding:4px;border:1px solid var(--border);border-radius:8px;background:var(--raised);box-shadow:0 8px 20px -6px #0008;max-height:260px;overflow:auto}
-.threads.open{display:block}
-.threads .group{font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);padding:6px 8px 2px}
-.threads .empty{font-size:12px;color:var(--muted);padding:6px 8px}
-.threads button{all:unset;box-sizing:border-box;width:100%;display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:6px;font-size:12px;color:var(--text);cursor:pointer}
-.threads button:hover{background:var(--control)}
-.threads button.on{color:var(--accent)}
-.threads .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.threads small{color:var(--muted);font-size:10.5px;flex:none}
-.threads .dot{width:6px;height:6px;border-radius:50%;background:var(--warning);flex:none}
-.clock{display:none;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
-.controls{display:flex;align-items:center;gap:6px;padding:8px 10px 10px 12px}
-.state{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;color:var(--muted);white-space:nowrap}
-.state #st{overflow:hidden;text-overflow:ellipsis}
-.note{padding:0 12px 10px;font-size:12px;line-height:1.4;color:var(--warning);overflow-wrap:anywhere;max-height:100px;overflow:auto;user-select:text}
+.top,.controls,.state,.row,.actions,.meta{display:flex;align-items:center;gap:6px}
+.top{padding:10px 8px 0 12px}
+.pick-thread{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,auto) 11px;justify-content:start;align-items:center;column-gap:4px;text-align:left}
+.pick-thread svg{width:11px;height:11px;color:var(--muted)}
+.pick-thread:hover .title{text-decoration:underline}
+.project,.title,.route,.threads .name,.pick span,#st,.choices button{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project{grid-column:1/-1;font-size:10.5px;color:var(--muted)}
+.title{font-weight:600;line-height:1.55}
+.log-status{flex:none;color:var(--warning);font-size:10.5px;font-weight:600}
+.clock,.time,.amount,.step{font-variant-numeric:tabular-nums}
+.clock{font-size:11.5px;color:var(--muted)}
+.controls{padding:9px 10px 10px 12px;gap:5px;flex-wrap:wrap}
+.state{flex:1;min-width:0;gap:6px}
+.bars{display:flex;gap:2px;align-items:center;height:19px;width:22px;flex:none;justify-content:center}
+.bars i{width:2.5px;border-radius:2px;background:var(--link);height:3px;transition:height .065s linear}
+.pop:is([data-s=connecting],[data-s=sleeping],[data-s=muted],[data-s=held]) .bars i{background:var(--muted)}
+.status-copy{display:grid;min-width:0;line-height:1.35}
+#st{font-weight:550}
+.route{font-size:10.5px;color:var(--muted)}
+.route.alert{color:var(--warning)}
+.below-controls{max-height:var(--room);overflow:auto}
+.note{padding:0 12px 10px;line-height:1.45;color:var(--warning);overflow-wrap:anywhere;max-height:90px;overflow:auto;user-select:text}
 .note:empty{display:none}
-.state .t{font-variant-numeric:tabular-nums;flex:none}
-
-/* Hierarchy: the gear is small and quiet, mute is a normal control, hang-up and call-back stand out. */
-.b{width:30px;height:30px;border-radius:50%;border:0;display:grid;place-items:center;cursor:pointer;padding:0;color:var(--text);background:var(--control);transition:filter .15s,transform .1s}
-.b:hover{filter:brightness(1.15)}.b:active{transform:scale(.94)}.b:disabled{opacity:.4;pointer-events:none}
+.b{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;flex:none;background:var(--control);transition:filter .15s,transform .1s}
+.b:hover:not(:disabled){filter:brightness(1.15)}
+.b:active:not(:disabled){transform:scale(.94)}
 .b svg{width:16px;height:16px}
+#camera{width:28px;height:28px;background:transparent;color:var(--muted)}
+#camera:hover:not(:disabled){background:var(--control);color:var(--text)}
+.controls:has(#camera:not([hidden])) .bars{width:17px;gap:1px}
 .b.on{background:var(--warning);color:#000}
 .b.end{background:var(--error);color:#fff}
-.b.call{background:var(--accent);color:var(--on-accent);display:none;flex:1;width:auto;height:30px;border-radius:999px;gap:7px;justify-content:center;align-items:center;font-family:inherit;font-size:12px;font-weight:600}
+.b.call{background:var(--accent);color:var(--on-accent);display:none;flex:1;width:auto;border-radius:999px;gap:7px;justify-content:center;font-weight:600}
 .b.call svg{width:14px;height:14px}
 .gear{width:24px;height:24px;background:transparent;color:var(--muted)}
 .gear svg{width:15px;height:15px}
 .gear:hover,.gear.on{background:var(--control);color:var(--text);filter:none}
 .x{width:20px;height:20px;background:transparent;color:var(--muted);font-size:11px;display:none}
-.x:hover{background:var(--control);color:var(--text);filter:none}
-
-.pop[data-s=connecting] .orb{--c:var(--muted)} .pop[data-s=connecting] .bars i{animation-duration:1.8s;opacity:.6}
-.pop[data-s=thinking] .orb{--c:var(--warning)}
-.pop[data-s=sleeping] .orb{--c:var(--muted)} .pop[data-s=sleeping] .bars i{animation-duration:3s;opacity:.5}
-.pop[data-s=speaking] .bars i{animation-duration:.55s}
-.pop[data-s=muted] .orb,.pop[data-s=ended] .orb{--c:var(--muted)}
-.pop[data-s=muted] .bars i,.pop[data-s=ended] .bars i{animation:none;height:2px;opacity:.6}
-/* Hung up: the call time moves next to the title and the controls become one call-back button. */
-.pop[data-s=ended] .x{display:grid}.pop[data-s=ended] .clock{display:inline}
-.pop[data-s=ended] .end,.pop[data-s=ended] #mute,.pop[data-s=ended] .state{display:none}
+.x:hover{background:var(--control);color:var(--text)}
+.pop[data-s=ended] .x{display:grid}
+.pop[data-s=ended] :is(.end,#mute,.state,#conversation){display:none}
 .pop[data-s=ended] .call{display:flex}
 
-.settings{display:none;padding:10px 12px 12px;border-top:1px solid var(--border);font-size:12px;color:var(--muted)}
-.settings.open{display:grid;gap:8px}
-.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+/* Only the area below the call buttons grows with a draft, question or reply. */
+.detail{padding:9px 12px 10px;border-top:1px solid var(--border);display:grid;gap:7px;min-width:0}
+.meta{justify-content:space-between;font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+.meta:empty{display:none}
+.content{margin:0;font-size:12.5px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;max-height:86px;overflow:auto;user-select:text}
+#draft-text{font-size:13px}
+#draft-time{display:flex;align-items:center;gap:4px}
+#draft-time svg{width:13px;height:13px}
+#draft-label{font-weight:550}
+#pick-again{color:var(--link);font-weight:550;padding:2px 0}
+#pick-again:hover{text-decoration:underline}
+#picture{display:grid;min-width:0;gap:6px}
+#window-list{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;max-height:194px;overflow:auto}
+#window-list:empty,#picture-hint:empty,#draft-text:empty{display:none}
+#window-list button{display:flex;align-items:center;text-align:left;gap:8px;padding:7px}
+#window-list button:hover:not(:disabled){background:var(--control)}
+#window-list svg{width:15px;height:15px;color:var(--muted)}
+#window-list span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#preview-window{overflow:hidden;position:relative;background:var(--control);cursor:zoom-in}
+#preview-window img{width:100%;display:block;max-height:148px;object-fit:contain}
+#preview-window[aria-expanded=true]{cursor:zoom-out}
+#preview-window[aria-expanded=true] img{max-height:var(--preview-height)}
+#preview-window svg{position:absolute;bottom:6px;right:6px;width:23px;height:23px;padding:4px;background:#111b;color:white;border-radius:6px}
+#destination{overflow-wrap:anywhere;line-height:1.4;max-height:48px;overflow:auto}
+#destination b{color:var(--text);font-weight:550}
+#picture-hint.alert{color:var(--warning)}
+.btn{padding:5px 9px;border-radius:7px;background:var(--control);color:var(--text);font-size:11.5px;font-weight:550;min-height:27px;overflow-wrap:anywhere}
+.btn:hover:not(:disabled),.step button:hover:not(:disabled){box-shadow:inset 0 0 0 1px var(--input)}
+.btn.primary{background:var(--accent);color:var(--on-accent)}
+.actions{justify-content:space-between;flex-wrap:wrap}
+.detail .actions button,.confirm-row .actions button{flex:1}
+#options{display:grid;gap:4px;max-height:112px;overflow:auto}
+#options:empty{display:none}
+#options button{text-align:left}
+#push{order:1;flex:0 0 100%;padding-top:6px}
+#ptt{touch-action:none;width:100%}
+#push.inline{order:0;flex:0 0 70px;padding:0}
+#push.inline #ptt{font-size:11px;white-space:nowrap;padding:5px 3px}
+.controls:has(#push.inline:not([hidden])){gap:3px;padding-inline:10px}
+.controls:has(#push.inline:not([hidden])) .state{gap:4px}
+#ptt.active{color:var(--on-accent);background:var(--accent)}
+.threads{border-top:1px solid var(--border);padding:4px 6px 6px;max-height:260px;overflow:auto}
+.threads .group{font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);padding:6px 8px 2px}
+.threads .empty{color:var(--muted);padding:6px 8px}
+.threads button{width:100%;display:flex;align-items:center;gap:6px;padding:5px 8px;text-align:left}
+.threads button:hover,.choices button:hover,.pick:hover:not(:disabled),.tabs button:hover{background:var(--control)}
+.threads button.on,.choices button.on{color:var(--link)}
+.threads .name{flex:1;min-width:0}
+.threads small{color:var(--muted);font-size:10.5px;flex:none}
+.threads .dot{width:6px;height:6px;border-radius:50%;background:var(--warning);flex:none}
+.settings{border-top:1px solid var(--border)}
+.tabs{display:flex;align-items:center;justify-content:space-between;gap:1px;margin:9px 9px 2px;padding:3px;border-radius:8px;background:var(--control)}
+.tabs button{font-size:11px;color:var(--muted);font-weight:550;flex:1;padding:5px}
+.tabs button[aria-pressed=true]{color:var(--text);box-shadow:0 1px 3px #0001;background:var(--raised)}
+#panel{display:grid;gap:9px;padding:10px 12px 12px;overflow-wrap:anywhere}
+.row{justify-content:space-between;gap:8px}
 .row label{min-width:0}
-.beta{margin-left:6px;padding:1px 5px;border-radius:6px;font-size:10px;background:var(--control);color:var(--muted)}
-.step{display:flex;align-items:center;gap:6px;color:var(--text);font-variant-numeric:tabular-nums}
-.step button{width:22px;height:22px;border-radius:50%;border:1px solid var(--border);background:var(--control);color:var(--text);cursor:pointer;font:inherit;padding:0}
-.step button:hover{filter:brightness(1.15)}
-.step button:disabled{opacity:.4;pointer-events:none}
-.step span{min-width:48px;text-align:center}
-.pick{all:unset;box-sizing:border-box;width:150px;padding:5px 8px;border-radius:8px;border:1px solid var(--input);background:var(--raised);color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:6px;cursor:pointer}
-.pick span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pick svg{width:12px;height:12px;flex:none;color:var(--muted)}
-.field{position:relative}
-.choices{position:absolute;right:0;top:calc(100% + 4px);z-index:2;width:150px;display:grid;gap:2px;padding:4px;border:1px solid var(--border);border-radius:8px;background:var(--raised);max-height:180px;overflow:auto;box-shadow:0 8px 20px -6px #0008}
-.choices.up{top:auto;bottom:calc(100% + 4px)}
-.choices button{all:unset;box-sizing:border-box;padding:5px 8px;border-radius:6px;color:var(--text);cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.choices button:hover{background:var(--control)}
-.choices button.on{color:var(--accent)}
-.settings .actions{display:flex;justify-content:space-between}
-.settings .add,.settings input{all:unset;box-sizing:border-box;padding:5px 8px;border-radius:8px;color:var(--accent);cursor:pointer}
-.settings .add:hover{background:var(--control)}
-.settings .remove{color:var(--muted)}
-.settings .remove.confirm{color:var(--error)}
-.settings input{cursor:text;background:var(--raised);color:var(--text);user-select:text}
-.settings .hint{font-size:11px;opacity:.8}
+.step{display:flex;align-items:center;gap:5px}
+.step button{width:23px;height:23px;border-radius:50%;border:1px solid var(--border);background:var(--control)}
+.step span,.step .value{min-width:54px;text-align:center}
+.step .value{width:auto;border-radius:5px;border:0;background:none}
+.pick{width:150px;padding:5px 8px;border-radius:8px;border:1px solid var(--input);background:var(--raised);display:flex;align-items:center;justify-content:space-between;gap:6px}
+.pick svg{width:12px;height:12px;color:var(--muted)}
+.choices{position:fixed;z-index:2;display:grid;gap:2px;padding:4px;border:1px solid var(--input);border-radius:8px;background:var(--raised);overflow:auto;box-shadow:0 8px 20px -6px #0007}
+.choices button{padding:5px 8px;text-align:left}
+.link{color:var(--link);font-size:11.5px;font-weight:500;line-height:1.6;border-radius:4px}
+.link:hover:not(:disabled){text-decoration:underline}
+.remove{color:var(--muted)}
+.remove.confirm{color:var(--error)}
+input{padding:4px 7px;border-radius:6px;background:var(--raised);border:1px solid var(--input);user-select:text;max-width:100%;min-width:0}
+.step input{width:62px;text-align:center}
+.hint{font-size:11.5px;line-height:1.45;color:var(--muted)}
+.confirm-row,.usage{display:grid;gap:7px;padding:9px;border-radius:8px;background:var(--control);font-size:11.5px}
+.usage .hint{font-size:11px}
+.bar{height:5px;border-radius:3px;background:var(--input);overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--accent)}
+.bar.alert i{background:var(--warning)}
+.alert{color:var(--warning)}
+.rule{margin:1px 0;height:1px;background:var(--border)}
+#mic-level{width:132px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
 <body>
 <div class="pop" id="pop" data-s="connecting" role="group" aria-label="T3 Voice">
   <div class="top">
-    <button class="pick-thread" id="pick-thread" title="Switch thread"><span class="title" id="title">T3 Voice</span><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+    <button class="pick-thread" id="pick-thread" aria-controls="threads" aria-expanded="false" title="Switch thread"><span class="project" id="project" hidden></span><span class="title" id="title">T3 Voice</span><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+    <span class="log-status" id="log-status" role="status" title="Technical logging is on. Turn it off in Settings." hidden>Log on</span>
     <span class="clock" id="clock"></span>
-    <button class="b gear" id="gear" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></button>
+    <button class="b gear" id="gear" aria-controls="settings" aria-expanded="false" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></button>
     <button class="b x" id="close" aria-label="Close window" title="Close">✕</button>
   </div>
   <div class="controls">
-    <span class="state" id="status"><span class="orb"><span class="bars"><i></i><i></i><i></i><i></i><i></i></span></span><span id="st">Connecting…</span><span class="t" id="tm"></span></span>
+    <div class="state" id="status">
+      <span class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      <span class="status-copy"><span id="st" role="status">Connecting…</span><span class="route" id="route"></span></span>
+    </div>
+    <div id="push" hidden><button class="btn" id="ptt">Hold to talk</button></div>
+    <button class="b" id="camera" aria-controls="draft" aria-label="Add a window screenshot" title="Add a window screenshot" hidden><svg viewBox="0 0 24 24"><path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/></svg></button>
     <button class="b" id="mute" aria-label="Mute microphone" title="Mute"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path id="slash" d="M4 4l16 16" visibility="hidden"/></svg></button>
     <button class="b end" id="hang" aria-label="Hang up" title="Hang up"><svg viewBox="0 0 24 24"><path d="M3 14q9-8 18 0l-1.5 3.5-4.5-1.2v-2.6q-3-1-6 0v2.6L4.5 17.5z" fill="currentColor" stroke="none"/></svg></button>
     <button class="b call" id="call" aria-label="Call back" title="Call back"><svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2" fill="currentColor" stroke="none"/></svg><span>Call back</span></button>
+    <button class="b call" id="stop-preview" hidden>Stop sample</button>
   </div>
+  <div class="below-controls" id="details">
   <div class="note" id="note" role="status"></div>
-  <div class="threads" id="threads"></div>
-  <div class="settings" id="settings"></div>
+  <div id="conversation">
+    <div class="detail" id="draft" hidden>
+      <div class="meta" id="draft-meta"><span id="draft-label">Not sent yet</span><button id="pick-again" hidden>Change window</button><span class="time" id="draft-time"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span id="remaining"></span></span></div>
+      <div id="picture" hidden>
+        <div id="window-list" role="group" aria-label="Open windows"></div>
+        <button id="preview-window" aria-expanded="false" aria-label="Enlarge screenshot" hidden>
+          <img id="window-image" alt="Screenshot to send" draggable="false">
+          <svg viewBox="0 0 24 24"><path d="M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6"/></svg>
+        </button>
+        <div class="hint" id="picture-hint" role="status"></div>
+      </div>
+      <p class="content" id="draft-text"></p>
+      <div class="hint" id="destination" hidden>T3 will save this in <b id="picture-thread"></b>.</div>
+      <div class="actions">
+        <button class="btn" id="cancel-draft" title="Discard this message before it reaches T3">Cancel</button>
+        <button class="btn primary" id="send">Send now</button>
+      </div>
+    </div>
+    <div class="detail" id="question" hidden>
+      <div class="meta" id="question-hint"></div>
+      <p class="content" id="question-text"></p>
+      <div id="options"></div>
+    </div>
+    <div class="detail" id="reply" hidden>
+      <div class="meta" id="delivery" role="status"></div>
+      <div class="actions" id="reply-actions">
+        <button class="btn" id="stop" hidden>Stop audio</button>
+        <button class="btn" id="replay" hidden>Replay</button>
+        <button class="btn" id="open-t3" hidden>Open T3</button>
+      </div>
+    </div>
+  </div>
+  <div class="threads" id="threads" role="group" aria-label="Switch thread" hidden></div>
+  <div class="settings" id="settings" hidden>
+    <div class="tabs" role="group" aria-label="Settings">
+      <button data-tab="sound" aria-pressed="true">Sound</button>
+      <button data-tab="conversation">Conversation</button>
+      <button data-tab="usage">Usage</button>
+      <button data-tab="appearance">Appearance</button>
+    </div>
+    <div id="panel"></div>
+  </div>
+  </div>
 </div>
+<script src="live.js"></script>
+<script>
+const $ = id => document.getElementById(id), pop = $('pop'), api = () => window.pywebview.api;
+</script>
 <script src="audio.js"></script>
 <script>
-
-const $ = id => document.getElementById(id), pop = $('pop'), api = () => window.pywebview.api;
-const LABEL = {connecting:'Connecting…', listening:'Listening', sleeping:'Sleeping', thinking:'Thinking…', speaking:'Answering', muted:'Muted', ended:'Hung up'};
 // The light and dark variants of T3 Code's built-in themes, copied from the T3 app.
 // The popup's background is the theme's sidebar colour.
 const THEMES = {
@@ -297,175 +396,731 @@ const darkMode = matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
   const settings = S.settings || {appearance: 'system', light: 't3', dark: 't3'};
   const mode = settings.appearance === 'system' ? (darkMode.matches ? 'dark' : 'light') : settings.appearance;
-  const colors = THEMES[settings[mode]]?.[mode] || THEMES.t3[mode];
-  for (const [key, value] of Object.entries(colors)) document.documentElement.style.setProperty('--' + key, value);
+  const theme = Object.hasOwn(THEMES, settings[mode]) ? THEMES[settings[mode]] : THEMES.t3;
+  for (const [key, value] of Object.entries(theme[mode])) document.documentElement.style.setProperty('--' + key, value);
 }
 darkMode.onchange = applyTheme;
-const SETTING_LABELS = {quiet: ['Send after silence', 's'], idle: ['Hang up after quiet', 'min'], wait: ['Wait for T3', 'min']};
-let S = {}, shown = '', adding = false;
+const SETTING_LABELS = {
+  quiet: ['Send after silence', 's'], idle: ['Hang up after quiet', 'min'], wait: ['Wait for T3', 'min'],
+  budget: ['Monthly stop', 'USD'], warning: ['Warn at', '%']
+};
+let S = {}, shown = '', editing = false, tab = 'sound', lastQuestion = '', lastThreads = '';
+let pendingVoice = '', pressed = false;
 applyTheme();
 
 const pad = n => String(n).padStart(2, '0');
-function clock() {
-  if (!S.t0) return '';
-  const s = Math.max(0, Math.floor(((S.t1 || Date.now()) - S.t0) / 1000));
-  return pad(Math.floor(s / 60)) + ':' + pad(s % 60);
-}
+const money = n => '$' + Number(n || 0).toFixed(n > 0 && n < 0.1 ? 3 : 2);
+const active = () => S.state !== 'ended';
+const audioIdle = () => !active() && !S.previewing && !S.closing;
+const holdToTalk = () => S.settings.ptt === 'on' || !!S.picture?.pointed;
+const pointUnavailable = () => S.hotkey_error?.includes('Ctrl+Alt+P');
+const usingApi = () => (active() ? S.provider : S.settings.provider) === 'api';
 function tick() {
-  $('tm').textContent = clock() && '· ' + clock();
-  $('clock').textContent = clock();
+  const seconds = Math.max(0, Math.floor(((S.t1 || Date.now()) - S.t0) / 1000));
+  $('clock').textContent = S.t0 ? pad(Math.floor(seconds / 60)) + ':' + pad(seconds % 60) : '';
+  if (S.draft || S.picture) {
+    $('draft-time').hidden = !!S.picture || !S.deadline;
+    $('remaining').textContent = 'Sending in ' + Math.max(0, Math.ceil((S.deadline - Date.now()) / 1000)) + ' s';
+  }
 }
-window.chrome.webview.addEventListener('message', event => update(event.data));
-function update(next) {
-  if (S.muted !== next.muted) setMuted(next.muted);
-  S = next;
-  const s = S.state !== 'listening' ? S.state : S.muted ? 'muted' : S.asleep ? 'sleeping' : 'listening';
-  pop.dataset.s = s;
-  pop.classList.remove('gone');
-  $('title').textContent = S.title;
-  $('title').title = S.title;
-  $('st').textContent = LABEL[s];
-  $('note').textContent = S.note;
-  tick();
+
+const bars = [...document.querySelectorAll('.bars i')];
+function drawLevel(rms) {
+  const level = Math.min(1, Math.sqrt(rms * 5));
+  const scales = [.4, .75, 1, .6, .35];
+  bars.forEach((bar, i) => { bar.style.height = Math.round(3 + 16 * level * scales[i]) + 'px'; });
+}
+function renderStatus() {
+  const hold = holdToTalk() && !S.held;
+  const state = !active() ? 'ended' : S.state === 'connecting' ? 'connecting' : playing ? 'speaking'
+    : S.muted ? 'muted' : S.question?.blocked ? 'blocked' : hold ? 'held'
+    : S.asleep ? 'sleeping' : 'listening';
+  pop.dataset.s = state;
+  $('st').textContent = {
+    connecting: 'Connecting…', speaking: 'Speaking', muted: 'Muted', blocked: 'Input paused',
+    held: S.picture ? 'Mic paused' : 'Push to talk', listening: 'Listening',
+    sleeping: S.picture && S.held ? 'Talk to wake' : usingApi() ? 'Standby' : 'Sleeping'
+  }[state] || '';
+  const route = $('route');
+  route.textContent = usingApi() ? 'Live 1.2 · ~' + money(S.usage?.call) : ['ChatGPT', S.account].filter(Boolean).join(' · ');
+  route.title = usingApi() ? 'Estimated API cost for this call. T3 agent usage is separate.' : route.textContent;
+  route.classList.toggle('alert', usingApi() && (S.usage?.warning || S.usage?.blocked));
   $('mute').classList.toggle('on', S.muted);
   $('mute').setAttribute('aria-pressed', S.muted);
-  $('mute').title = S.muted ? 'Unmute' : 'Mute';
-  $('mute').disabled = s === 'connecting';
-  $('slash').setAttribute('visibility', S.muted ? 'visible' : 'hidden');
-  applyTheme();
-  if ($('settings').classList.contains('open')) renderSettings();
-  renderThreads();
+  $('camera').hidden = !active() || state === 'connecting' || !!S.question || (!!S.picture && S.picture.stage !== 'ready');
+  $('camera').disabled = S.held || !!S.pointing;
+  $('camera').title = S.picture ? 'Change window' : S.settings.point === 'on' && !pointUnavailable()
+    ? 'Add a window screenshot · Tap Ctrl + Alt + P to mark a spot' : 'Add a window screenshot';
+  $('camera').setAttribute('aria-label', S.picture ? 'Change window' : 'Add a window screenshot');
+  $('mute').title = S.muted ? 'Unmute' : S.draft || S.picture ? 'Mute and discard this draft' : 'Mute';
+  $('mute').setAttribute('aria-label', $('mute').title);
+  $('mute').disabled = state === 'connecting' || !!S.question?.blocked;
+  $('slash').setAttribute('visibility', S.muted || hold || S.question?.blocked ? 'visible' : 'hidden');
+  $('push').hidden = !active() || !holdToTalk() || state === 'connecting' || !!S.question?.blocked || (!!S.picture && S.muted);
+  $('push').classList.toggle('inline', !!S.picture);
+  $('ptt').disabled = S.muted || !!S.pointing;
+  $('ptt').classList.toggle('active', S.held);
+  $('ptt').textContent = S.held ? (S.picture ? 'Release' : 'Release to finish') : 'Hold to talk';
+  $('ptt').title = S.settings.ptt === 'on' ? 'Or hold Ctrl + Alt + Space' : 'Hold to add more words';
 }
-// Re-render only when the panel's content changed, so an open dropdown or a typed name survives state updates.
-function renderSettings(force) {
-  const key = JSON.stringify([S.account, S.accounts, S.settings, S.voices, S.mics, S.device]);
-  if (!force && (adding || key === shown)) return;
-  shown = key;
-  const panel = $('settings');
-  panel.replaceChildren();
-  const accounts = S.accounts.map(a => [a.name, a.limited ? `${a.name} (limit)` : a.name]);
-  const account = row('Account', select(accounts.length ? accounts : [['', 'No account']], S.account, name => api().choose_account(name)));
-  const add = document.createElement('button');
-  add.className = 'add';
-  add.textContent = '＋ Add account';
-  add.onclick = () => addInput(add);
-  const actions = document.createElement('div');
-  actions.className = 'actions';
-  actions.append(add);
-  if (S.account) {
-    const remove = document.createElement('button');
-    remove.className = 'add remove';
-    remove.textContent = 'Remove';
-    remove.onclick = () => {
-      if (!remove.classList.contains('confirm')) {
-        remove.classList.add('confirm');
-        remove.textContent = `Remove ${S.account}? Click again`;
-        return;
+function renderQuestion() {
+  const q = S.question;
+  const key = JSON.stringify([S.call_id, q]);
+  if (key !== lastQuestion) {
+    lastQuestion = key;
+    $('question').hidden = !q;
+    $('question-text').textContent = q?.text || '';
+    $('question-hint').textContent = q?.blocked ? 'Respond in T3 · voice input paused'
+      : q?.options?.length ? 'Say your answer or choose' : 'T3 asks · say your answer';
+    $('options').replaceChildren();
+    if (q && !q.blocked) {
+      const callId = S.call_id;
+      for (const option of q.options || []) {
+        const button = action(option, () => {
+          for (const item of $('options').children) item.disabled = true;
+          api().answer_question(callId, q.id, option);
+        });
+        $('options').append(button);
       }
-      api().remove_account(S.account);
-    };
-    actions.append(remove);
+    }
   }
-  panel.append(account, actions);
-  const themes = Object.entries(THEMES).map(([id, theme]) => [id, theme.label]);
-  panel.append(row('Appearance', select([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], S.settings.appearance, a => api().change_setting('appearance', a))));
-  panel.append(row('Light theme', select(themes, S.settings.light, t => api().change_setting('light', t))));
-  panel.append(row('Dark theme', select(themes, S.settings.dark, t => api().change_setting('dark', t))));
-  for (const [name, [label, unit]] of Object.entries(SETTING_LABELS)) {
-    const [, step, lowest, highest] = S.ranges[name];
-    const value = S.settings[name];
-    const stepper = document.createElement('span');
-    stepper.className = 'step';
-    stepper.innerHTML = '<button>−</button><span></span><button>+</button>';
-    stepper.querySelector('span').textContent = `${value.toFixed(step < 1 ? 1 : 0)} ${unit}`;
-    const [less, more] = stepper.querySelectorAll('button');
-    less.disabled = value <= lowest;
-    more.disabled = value >= highest;
-    less.onclick = () => api().change_setting(name, value - step);
-    more.onclick = () => api().change_setting(name, value + step);
-    panel.append(row(label, stepper));
+}
+function renderReply() {
+  const speaking = playing || S.state === 'speaking';
+  const delivery = S.delivery === 'Received by T3' && S.state === 'thinking'
+    ? 'Received by T3 · Working…' : S.delivery || (S.state === 'thinking' ? 'Waiting for T3…' : '');
+  const labels = [delivery];
+  if (S.summary) labels.push('Summary');
+  if (S.state === 'speaking' && !playing) labels.push('Preparing audio…');
+  $('delivery').textContent = labels.filter(Boolean).join(' · ');
+  $('stop').hidden = !speaking;
+  $('replay').hidden = speaking || !S.can_replay || !!S.question || !!S.draft || !!S.picture;
+  $('open-t3').hidden = !(S.has_reply || S.question || S.delivery || S.state === 'thinking');
+  $('reply-actions').hidden = $('stop').hidden && $('replay').hidden && $('open-t3').hidden;
+  $('reply').hidden = !$('delivery').textContent && $('reply-actions').hidden;
+}
+let pictureKey = '', previewReady = false, enlarged = false;
+function zoomPicture(zoom) {
+  enlarged = zoom;
+  $('preview-window').setAttribute('aria-expanded', zoom);
+  $('preview-window').setAttribute('aria-label', zoom ? 'Shrink screenshot' : 'Enlarge screenshot');
+  fit();
+}
+$('preview-window').onclick = () => zoomPicture(!enlarged);
+$('camera').onclick = $('pick-again').onclick = () => {
+  closeThreads();
+  closeSettings();
+  api().pick_window(S.call_id, S.draft_id);
+};
+async function loadPicture(key) {
+  const image = $('window-image');
+  try {
+    const png = await api().picture_preview(S.call_id, S.draft_id);
+    if (pictureKey !== key) return;
+    if (!png) throw Error();
+    image.src = 'data:image/png;base64,' + png;
+    await image.decode();
+    if (pictureKey !== key) return;
+    previewReady = true;
+    $('preview-window').hidden = false;
+    renderDraft();
+  } catch {
+    if (pictureKey !== key) return;
+    $('picture-hint').classList.add('alert');
+    $('picture-hint').textContent = 'Preview failed. Choose a window again.';
   }
-  const sleep = row('Sleep when quiet', select([['off', 'Off'], ['on', 'On']], S.settings.sleep, v => api().change_setting('sleep', v)));
-  sleep.querySelector('label').insertAdjacentHTML('beforeend', '<span class="beta">Beta</span>');
-  sleep.title = 'After 15 quiet seconds, or when muted, the call closes its voice connection to save your limit. Speech wakes it.';
-  panel.append(sleep);
-  const voices = [['', 'Default'], ...S.voices.map(v => [v, v[0].toUpperCase() + v.slice(1)])];
-  panel.append(row('Voice', select(voices, S.settings.voice, v => api().change_setting('voice', v))));
-  const mics = [['', S.device && !S.settings.mic ? `Windows default (${S.device})` : 'Windows default'], ...S.mics.map(m => [m.id, m.label])];
-  if (!mics.some(([name]) => name === S.settings.mic)) mics.push([S.settings.mic, S.settings.mic]);
-  panel.append(row('Microphone', select(mics, S.settings.mic, m => api().change_setting('mic', m))));
-  const hint = document.createElement('div');
-  hint.className = 'hint';
-  hint.textContent = 'Voice and microphone apply to the next call.';
-  panel.append(hint);
+}
+function renderPicture() {
+  const {picture, call_id, draft_id} = S;
+  const key = picture ? JSON.stringify([call_id, draft_id, picture.stage]) : '';
+  if (pictureKey === key) return;
+  pictureKey = key;
+  previewReady = false;
+  if (enlarged) zoomPicture(false);
+  const list = $('window-list'), hint = $('picture-hint');
+  list.replaceChildren();
+  $('window-image').removeAttribute('src');
+  $('preview-window').removeAttribute('title');
+  $('preview-window').hidden = true;
+  $('picture').hidden = !picture;
+  $('pick-again').hidden = !picture || picture.stage === 'capturing';
+  $('draft-label').textContent = 'Not sent yet';
+  hint.textContent = $('picture-thread').textContent = '';
+  hint.classList.remove('alert');
+  if (!picture) return;
+  $('details').scrollTop = 0;
+  $('pick-again').textContent = 'Change window';
+  if (picture.stage === 'picking') {
+    $('draft-label').textContent = 'Choose a window';
+    $('pick-again').textContent = 'Refresh';
+    for (const [index, title] of (picture.names || []).entries()) {
+      const item = action('', () => {
+        for (const button of list.children) button.disabled = true;
+        api().select_window(call_id, draft_id, index);
+      }, '');
+      item.innerHTML = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>';
+      item.title = title;
+      item.append(element('span', '', title));
+      list.append(item);
+    }
+    hint.textContent = !picture.names.length ? 'Open a window and refresh.'
+      : pointUnavailable() ? 'Ctrl + Alt + P is unavailable. Choose a window above.'
+      : S.settings.point === 'on' ? 'Tap Ctrl + Alt + P to mark a spot. Hold to talk.'
+      : 'To mark a spot, enable Point & talk in Settings → Conversation.';
+  } else if (picture.stage === 'error') {
+    hint.textContent = picture.message;
+    hint.classList.add('alert');
+  } else if (picture.stage === 'ready') {
+    $('window-image').alt = picture.pointed ? 'Marked screenshot' : 'Window screenshot';
+    $('preview-window').title = picture.name;
+    $('picture-thread').textContent = S.title;
+    hint.textContent = 'Preparing preview…';
+    loadPicture(key);
+  } else hint.textContent = 'Taking screenshot…';
+}
+function renderDraft() {
+  $('draft').hidden = !(S.draft || S.picture) || !!S.question?.blocked;
+  renderPicture();
+  if (previewReady) $('picture-hint').textContent = '';
+  $('draft-meta').hidden = previewReady;
+  $('destination').hidden = !previewReady;
+  $('pick-again').disabled = S.held || !!S.pointing;
+  if ($('draft-text').textContent !== (S.draft || '')) {
+    $('draft-text').textContent = S.draft || '';
+    $('draft-text').scrollTop = $('draft-text').scrollHeight;
+  }
+  const hasWords = !!S.draft?.trim();
+  $('send').hidden = !!S.picture && S.picture.stage !== 'ready';
+  $('send').textContent = S.picture ? (hasWords ? 'Send to T3' : 'Send image') : 'Send now';
+  $('send').disabled = S.held || !!S.pointing || (S.picture
+    ? !previewReady || !!S.question || (S.muted && hasWords)
+    : S.muted || !!S.question?.blocked || !hasWords);
+}
+window.chrome.webview.addEventListener('message', ({data}) => {
+  if (data.action === 'openThreads') openThreads();
+  else update(data);
+});
+function update(next) {
+  if (next.muted || next.question?.blocked) setMic(false, true);
+  if (S.call_id !== next.call_id || S.account !== next.account || S.settings?.provider !== next.settings.provider) {
+    stopTests();
+    pendingVoice = '';
+    lastQuestion = '';
+    pressed = false;
+  }
+  S = next;
+  pop.classList.remove('gone');
+  $('project').hidden = !S.project;
+  $('project').textContent = S.project || '';
+  $('title').textContent = S.title || 'T3 Voice';
+  $('pick-thread').title = [S.project, S.title, 'Switch thread'].filter(Boolean).join(' · ');
+  $('log-status').hidden = S.settings.debug_log !== 'on';
+  const warning = usingApi() && active() && S.usage.warning ? 'Approaching your monthly API budget.' : '';
+  $('note').textContent = [S.note, warning].filter(Boolean).join(' ');
+  $('call').hidden = !!S.previewing;
+  $('call').querySelector('span').textContent = usingApi() ? 'Call back · GPT-Live-1.2 API' : 'Call back';
+  $('stop-preview').hidden = !S.previewing;
+  $('pick-thread').disabled = !!S.previewing;
+  renderDraft();
+  renderStatus();
+  renderQuestion();
+  renderReply();
+  tick();
+  applyTheme();
+  if (!$('settings').hidden) renderSettings();
+  if (!$('threads').hidden) renderThreads();
+}
+
+function element(tag, className = '', text = '') {
+  const node = document.createElement(tag);
+  node.className = className;
+  node.textContent = text;
+  return node;
+}
+function action(text, click, className = 'btn') {
+  const button = element('button', className, text);
+  button.onclick = click;
+  return button;
+}
+function group(...children) {
+  const actions = element('div', 'actions');
+  actions.append(...children);
+  return actions;
+}
+function hint(text) {
+  return element('div', 'hint', text);
 }
 function row(label, control) {
-  const element = document.createElement('div');
-  element.className = 'row';
-  const text = document.createElement('label');
-  text.textContent = label;
-  element.append(text, control);
-  return element;
+  const line = element('div', 'row');
+  line.append(element('label', '', label), control);
+  return line;
 }
-// A dropdown inside the popup. A native <select> opens its own window, which a window
-// that never takes focus closes again at once.
-function select(options, current, change) {
-  const button = document.createElement('button');
-  button.className = 'pick';
-  const label = document.createElement('span');
-  label.textContent = (options.find(([value]) => value === current) || options[0])[1];
-  button.append(label);
-  button.insertAdjacentHTML('beforeend', '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>');
-  const field = document.createElement('div');
-  field.className = 'field';
-  field.append(button);
-  button.onclick = () => {
-    const open = $('settings').querySelector('.choices');
-    open?.remove();
-    if (open?.owner === button) return;
-    const list = document.createElement('div');
-    list.className = 'choices';
-    list.owner = button;
-    for (const [value, text] of options) {
-      const choice = document.createElement('button');
-      choice.textContent = text;
-      choice.dataset.value = value;
-      choice.classList.toggle('on', value === current);
-      choice.onclick = () => { list.remove(); if (value !== current) change(value); };
-      list.append(choice);
+function confirmAction(message, label, ok, cancel) {
+  const box = element('div', 'confirm-row');
+  box.append(element('div', '', message), group(action('Cancel', cancel), action(label, ok, 'btn primary')));
+  return box;
+}
+
+// Native select menus close immediately on the no-activate popup. Keep the list in this window.
+let choices;
+function closeChoices() {
+  if (choices) {
+    choices.owner.setAttribute('aria-expanded', 'false');
+    choices.remove();
+    choices = null;
+  }
+}
+function select(label, options, current, change, disabled = false) {
+  const pick = element('button', 'pick');
+  const text = (options.find(([value]) => value === current) || options[0])[1];
+  pick.append(element('span', '', text));
+  pick.title = text;
+  pick.disabled = disabled;
+  pick.setAttribute('aria-label', label + ', ' + text);
+  pick.setAttribute('aria-expanded', 'false');
+  pick.insertAdjacentHTML('beforeend', '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>');
+  pick.onclick = () => {
+    const reopen = choices?.owner !== pick;
+    closeChoices();
+    if (!reopen) return;
+    pick.setAttribute('aria-expanded', 'true');
+    const list = choices = element('div', 'choices');
+    list.owner = pick;
+    list.anchorScroll = $('details').scrollTop;
+    for (const [value, name] of options) {
+      const item = action(name, () => {
+        closeChoices();
+        if (value !== current) change(value);
+      }, value === current ? 'on' : '');
+      item.title = name;
+      list.append(item);
     }
-    field.append(list);
-    // Open upwards when the list would run past the bottom of the popup.
-    if (list.getBoundingClientRect().bottom > document.body.getBoundingClientRect().bottom) list.classList.add('up');
+    const rect = pick.getBoundingClientRect();
+    const below = document.body.offsetHeight - rect.bottom - 8;
+    const up = below < Math.min(140, options.length * 28 + 10) && below < rect.top - 8;
+    list.style.width = Math.max(175, rect.width) + 'px';
+    list.style.left = rect.right - parseFloat(list.style.width) + 'px';
+    list.style.maxHeight = Math.min(190, up ? rect.top - 8 : below) + 'px';
+    pop.append(list);
+    list.style.top = (up ? rect.top - 4 - list.offsetHeight : rect.bottom + 4) + 'px';
+    const selected = list.querySelector('.on');
+    if (selected) list.scrollTop = selected.offsetTop - list.clientHeight / 2;
   };
-  return field;
+  return row(label, pick);
 }
-function addInput(button) {
-  adding = true;
+function setting(name, label, options, disabled = false) {
+  return select(label, options, S.settings[name], v => api().change_setting(name, v), disabled);
+}
+const offOn = [['off', 'Off'], ['on', 'On']];
+function stepper(name) {
+  const [label, unit] = SETTING_LABELS[name];
+  const [, step, lowest, highest] = S.ranges[name];
+  const value = S.settings[name];
+  const control = element('div', 'step');
+  const less = action('−', () => api().change_setting(name, value - step), '');
+  const more = action('+', () => api().change_setting(name, value + step), '');
+  less.disabled = value <= lowest;
+  more.disabled = value >= highest;
+  less.setAttribute('aria-label', 'Decrease ' + label);
+  more.setAttribute('aria-label', 'Increase ' + label);
+  let display;
+  if (name === 'budget') {
+    display = action('$' + value, () => edit(display, String(value), 'USD', text => {
+      if (/^\d+$/.test(text)) api().change_setting(name, Math.min(highest, Number(text)));
+    }), 'value');
+    display.title = 'Enter a monthly budget in USD';
+  } else {
+    display = element('span', '', value.toFixed(step < 1 ? 1 : 0) + (unit === '%' ? '' : ' ') + unit);
+  }
+  control.append(less, display, more);
+  return row(label, control);
+}
+
+// Only a deliberate text edit can temporarily take keyboard focus.
+function edit(button, value, placeholder, save) {
+  if (editing) return;
+  editing = true;
   const input = document.createElement('input');
-  input.placeholder = 'Account name, then Enter';
+  input.placeholder = placeholder;
+  input.setAttribute('aria-label', placeholder);
+  input.value = value;
   input.maxLength = 32;
   button.replaceWith(input);
-  api().focusable(true).then(() => input.focus());
-  const done = () => { if (!adding) return; adding = false; api().focusable(false); renderSettings(true); };
+  const done = () => {
+    if (!editing) return;
+    editing = false;
+    api().focusable(false);
+    renderSettings(true);
+  };
+  api().focusable(true).then(() => { if (input.isConnected) { input.focus(); input.select(); } });
   input.onkeydown = e => {
-    if (e.key === 'Enter' && input.value.trim()) { api().add_account(input.value); done(); }
+    if (e.key === 'Enter' && input.value.trim()) { save(input.value.trim()); done(); }
     if (e.key === 'Escape') done();
   };
   input.onblur = done;
 }
 
+// Local tests run only after hang-up. They never route a microphone into WebRTC.
+let testSequence = 0, micTest, testedMics = [], testNote = '', sample, previewRequested = false;
+function stopMicTest() {
+  if (!micTest) return;
+  clearInterval(micTest.timer);
+  clearTimeout(micTest.timeout);
+  micTest.stream?.getTracks().forEach(track => track.stop());
+  micTest.context.close();
+  micTest = null;
+}
+function stopSample() {
+  previewRequested = false;
+  sample?.pause();
+  sample = null;
+}
+function stopTests() {
+  stopMicTest();
+  stopSample();
+  testNote = '';
+}
+async function testMic() {
+  if (!audioIdle()) return;
+  if (micTest) {
+    stopTests();
+    return renderSettings(true);
+  }
+  stopTests();
+  micTest = {context: new AudioContext(), id: ++testSequence};
+  renderSettings(true);
+  await api().test_microphone(S.call_id, testSequence);
+}
+// Python grants permission only for this explicit test while the call is ended.
+async function openTest(id, name) {
+  const test = micTest;
+  const current = () => test && micTest === test && test.id === id && audioIdle();
+  if (!current()) return;
+  try {
+    await test.context.resume();
+    if (!current()) return;
+    const opened = await openMicrophone(name, current, stream => { test.stream = stream; });
+    if (!current()) return;
+    testedMics = opened.mics.filter((label, i, all) => label && all.indexOf(label) === all.lastIndexOf(label))
+      .map(label => ({id: label, label}));
+    if (opened.device === null) {
+      stopMicTest();
+      testNote = 'Choose an available microphone or Windows default.';
+      return renderSettings(true);
+    }
+    const stream = test.stream;
+    stream.getAudioTracks()[0].enabled = true;
+    const level = analyser(test.context, stream);
+    test.timer = setInterval(() => {
+      const meter = $('mic-level')?.firstElementChild;
+      if (meter) meter.style.width = Math.min(100, Math.sqrt(level() * 5) * 100) + '%';
+    }, 60);
+    test.timeout = setTimeout(() => { stopTests(); renderSettings(true); }, 15000);
+    const device = opened.device;
+    testNote = 'Local only · ' + (device || 'Windows default');
+  } catch {
+    if (micTest !== test) return;
+    stopMicTest();
+    testNote = 'Could not open this microphone. Check Windows microphone access.';
+  }
+  renderSettings(true);
+}
+async function playSample(audioSource) {
+  if (active() || !previewRequested || $('settings').hidden || tab !== 'sound') return;
+  if (!/^data:audio\/[a-z0-9.+-]+;base64,/i.test(audioSource)) throw Error('Unsupported sample.');
+  previewRequested = false;
+  const clip = sample = new Audio(audioSource);
+  const finish = () => {
+    if (clip !== sample) return;
+    stopSample();
+    renderSettings(true);
+  };
+  clip.onended = finish;
+  clip.onerror = finish;
+  renderSettings(true);
+  try { await clip.play(); }
+  catch { finish(); throw Error('Could not play this sample.'); }
+}
+
+function soundSettings(panel) {
+  const settings = S.settings, apiVoice = usingApi();
+  const devices = testedMics.length ? testedMics : S.mics;
+  const mics = [['', S.device && !settings.mic ? 'Windows default (' + S.device + ')' : 'Windows default'],
+    ...devices.map(m => [m.id, m.label])];
+  if (settings.mic && !mics.some(([id]) => id === settings.mic)) mics.push([settings.mic, settings.mic]);
+  panel.append(select('Microphone', mics, settings.mic, id => {
+    stopTests();
+    api().change_setting('mic', id);
+  }, S.previewing));
+  if (active()) {
+    panel.append(hint('Hang up for a local microphone test and voice samples.'));
+  } else {
+    const test = action(micTest ? 'Stop test' : 'Test microphone', testMic, 'link');
+    test.disabled = !audioIdle();
+    const meter = element('div', 'bar');
+    meter.id = 'mic-level';
+    meter.append(document.createElement('i'));
+    meter.hidden = !micTest;
+    panel.append(group(test, meter));
+    if (testNote) panel.append(hint(testNote));
+  }
+  panel.append(element('div', 'rule'));
+  const voices = apiVoice ? S.api_voices : S.voices;
+  const id = apiVoice ? settings.api_voice : S.account_voice;
+  const current = voices.find(voice => voice.id === id);
+  const selected = voices.find(voice => voice.id === pendingVoice) || current;
+  const label = apiVoice ? 'API voice' : 'ChatGPT voice';
+  const options = voices.map(voice => [voice.id, voice.label]);
+  if (!current) options.unshift(['', apiVoice ? 'Unavailable' : 'Check in ChatGPT']);
+  panel.append(select(label, options, selected?.id || '', value => {
+    stopTests();
+    if (apiVoice) api().change_setting('api_voice', value);
+    else {
+      pendingVoice = value;
+      renderSettings(true);
+    }
+  }, S.previewing || !voices.length));
+  const controls = group();
+  if (selected?.sample && audioIdle()) {
+    const preview = action(sample ? 'Stop sample' : 'Listen to sample', () => {
+      if (sample) {
+        stopSample();
+        return renderSettings(true);
+      }
+      stopTests();
+      if (apiVoice) {
+        const warning = confirmAction(
+          'This opens a paid GPT-Live sample (about $0.013 for 15 s). Your budget applies. No microphone or T3 messages.',
+          'Play sample',
+          () => {
+            warning.remove();
+            api().preview_voice('api', selected.id);
+          },
+          () => renderSettings(true));
+        preview.disabled = true;
+        controls.after(warning);
+      } else {
+        previewRequested = true;
+        api().preview_voice('chatgpt', selected.id);
+      }
+    }, 'link');
+    if (apiVoice && (!S.has_key || !settings.budget || S.usage?.blocked)) {
+      preview.disabled = true;
+      preview.title = 'Check your API key and monthly budget under Usage.';
+    }
+    controls.append(preview);
+  }
+  if (!apiVoice) {
+    if (S.account) controls.append(action('Refresh voices', () => {
+      stopTests();
+      pendingVoice = '';
+      api().refresh_voices();
+    }, 'link'));
+    if (!current) controls.append(action('Open ChatGPT', () => api().open_link('chatgpt'), 'link'));
+  }
+  if (controls.children.length) panel.append(controls);
+  if (!apiVoice && selected && selected.id !== id && S.account) {
+    const account = S.account;
+    panel.append(confirmAction(
+      'Set ' + selected.label + ' for ' + account + '? This also changes the voice in ChatGPT.',
+      'Change voice',
+      () => {
+        stopTests();
+        pendingVoice = '';
+        api().set_account_voice(account, selected.id);
+        renderSettings(true);
+      },
+      () => { stopTests(); pendingVoice = ''; renderSettings(true); }
+    ));
+  }
+  if (S.voice_note) panel.append(hint(S.voice_note));
+  panel.append(hint(apiVoice ? 'API voices are separate from ChatGPT. Changes apply to the next call.'
+    : 'Your ChatGPT account sets the voice. Changes apply to the next call.'));
+}
+function conversationSettings(panel) {
+  panel.append(stepper('quiet'), stepper('idle'), stepper('wait'));
+  if (usingApi()) {
+    panel.append(setting('eagerness', 'Voice replies', [['low', 'Patient'], ['medium', 'Balanced'], ['high', 'Quick']]),
+      setting('standby', 'Standby', offOn),
+      hint('Standby waits for speech and costs less than active audio. Muting alone does not stop billing. Changes apply to the next call.'));
+  } else {
+    panel.append(setting('sleep', 'Sleep when quiet', offOn),
+      hint('Disconnects after 15 quiet seconds or on mute. Talking wakes the call.'));
+  }
+  panel.append(element('div', 'rule'), setting('ptt', 'Push to talk', offOn), setting('shortcut', 'Thread picker', offOn),
+    hint('Hold Ctrl + Alt + Space to talk. Ctrl + Alt + V opens the thread picker.'),
+    setting('point', 'Point & talk', offOn),
+    hint('Tap Ctrl + Alt + P to mark a spot. Hold to add speech. Release to review, then click Send.'));
+  if (S.hotkey_error) panel.append(element('div', 'hint alert', S.hotkey_error));
+  const debug = setting('debug_log', 'Debug log', offOn);
+  const privacy = hint('Save technical events, timestamps and text lengths in voice.log on this PC. Speech, messages and images stay out of the log.');
+  privacy.id = 'log-hint';
+  debug.querySelector('button').setAttribute('aria-describedby', privacy.id);
+  panel.append(element('div', 'rule'), debug, privacy);
+}
+function removeButton(label, confirmLabel, remove) {
+  const button = action(label, () => {
+    if (button.classList.contains('confirm')) return remove();
+    button.classList.add('confirm');
+    button.textContent = confirmLabel;
+  }, 'link remove');
+  return button;
+}
+function accountSettings(panel) {
+  const accounts = S.accounts.map(a => [a.name, a.limited ? a.name + ' (limit)' : a.name]);
+  if (!S.account) accounts.unshift(['', 'No account']);
+  panel.append(select('Account', accounts, S.account, name => {
+    if (name) api().choose_account(name);
+  }, !S.accounts.length));
+  const add = action('＋ Add account', () => edit(add, '', 'Account name, then Enter', name => api().add_account(name)), 'link');
+  const controls = group(add);
+  if (S.account) controls.append(removeButton('Remove', 'Remove ' + S.account + '? Click again', () => api().remove_account(S.account)));
+  panel.append(controls, setting('auto_switch', 'Switch on limit', offOn),
+    hint('Off stops the call at a usage limit. On tries each signed-in ChatGPT account once. The API is never selected automatically.'));
+}
+function usageSettings(panel) {
+  const locked = !audioIdle();
+  panel.append(setting('provider', 'Voice connection', [['chatgpt', 'ChatGPT plan'], ['api', 'GPT-Live-1.2 API']], locked));
+  if (S.closing) panel.append(hint('Finishing the call…'));
+  else if (locked) panel.append(hint('End the call or sample to change the connection or API key.'));
+  if (!usingApi()) {
+    accountSettings(panel);
+    panel.append(element('div', 'rule'), hint('The optional API connection bills the organization that owns the key. Paid credits may be used when promotional credits run out.'));
+    return;
+  }
+  const key = action(S.has_key ? 'Replace API key' : 'Set API key', () => api().manage_key(), 'link');
+  key.disabled = locked;
+  const keys = group(key);
+  if (S.has_key) {
+    const remove = removeButton('Remove', 'Click to remove key', () => api().remove_key());
+    remove.disabled = locked;
+    keys.append(remove);
+  }
+  keys.append(action('OpenAI keys', () => api().open_link('keys'), 'link'));
+  panel.append(keys);
+  const summary = element('div', 'usage');
+  const bar = element('div', 'bar');
+  bar.id = 'budget-bar';
+  bar.append(document.createElement('i'));
+  const month = element('span', 'amount'), call = element('span', 'amount'), status = hint('');
+  month.id = 'month-cost';
+  call.id = 'call-cost';
+  status.id = 'budget-note';
+  summary.append(row('Call estimate', call), row('Month estimate', month), bar, status);
+  panel.append(summary, stepper('budget'), stepper('warning'),
+    hint('Local estimate for T3 Voice only. $0 blocks API calls. Usage can arrive late. T3 agent costs are separate.'),
+    hint('Check eligibility and credit terms before linking an organization. Create the key in that organization. Paid credits may be used when promotional credits run out.'),
+    group(action('API credit terms', () => api().open_link('claim'), 'link'),
+      action('Check credits', () => api().open_link('credits'), 'link')),
+    group(action('Set OpenAI limits', () => api().open_link('limits'), 'link')));
+  updateCosts();
+}
+function updateCosts() {
+  const bar = $('budget-bar');
+  if (!bar) return;
+  const usage = S.usage, budget = S.settings.budget;
+  $('call-cost').textContent = money(usage.call);
+  $('month-cost').textContent = money(usage.month) + ' / $' + budget;
+  bar.firstElementChild.style.width = (budget ? Math.min(100, 100 * usage.month / budget) : 0) + '%';
+  bar.classList.toggle('alert', usage.warning || usage.blocked);
+  const note = $('budget-note');
+  note.classList.toggle('alert', usage.warning || usage.blocked || !budget);
+  note.textContent = usage.error || (!budget ? 'API calls disabled.' : usage.blocked ? 'Not enough budget for another call.'
+    : usage.warning ? 'Approaching your monthly stop.' : 'Estimated API usage · USD');
+}
+function appearanceSettings(panel) {
+  const themes = Object.entries(THEMES).map(([id, theme]) => [id, theme.label]);
+  panel.append(setting('appearance', 'Mode', [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]),
+    setting('light', 'Light theme', themes), setting('dark', 'Dark theme', themes));
+}
+// Keep the current menu, scroll position and text edit intact during transcript and usage updates.
+function renderSettings(force = false) {
+  const key = JSON.stringify([tab, S.account, S.accounts, S.settings, S.voices, S.mics, S.device, active(),
+    S.account_voice, S.voice_note, S.api_voices, S.has_key, S.previewing, S.closing, S.hotkey_error, S.usage?.blocked]);
+  if (!force && (editing || key === shown)) {
+    if (tab === 'usage') updateCosts();
+    return;
+  }
+  closeChoices();
+  shown = key;
+  const panel = $('panel'), scroll = $('details').scrollTop;
+  panel.replaceChildren();
+  for (const button of document.querySelectorAll('.tabs button')) {
+    button.setAttribute('aria-pressed', button.dataset.tab === tab);
+  }
+  ({sound: soundSettings, conversation: conversationSettings, usage: usageSettings, appearance: appearanceSettings})[tab](panel);
+  $('details').scrollTop = scroll;
+}
+
 $('mute').onclick = () => {
-  if (!S.muted) setMuted(true);
+  if (!S.muted) setMic(false, true);
   api().toggle_mute();
 };
 $('hang').onclick = () => {
-  // Stop capture here, even if the Python side is still closing a command.
-  hangUp();
+  stopCapture();
   api().hang_up();
 };
-$('call').onclick = () => api().call_back();
-$('close').onclick = () => { pop.classList.add('gone'); setTimeout(() => api().close(), 300); };
+$('call').onclick = () => {
+  stopTests();
+  closeThreads();
+  api().call_back();
+};
+$('stop-preview').onclick = () => api().stop_preview();
+$('close').onclick = () => {
+  stopCapture();
+  if (S.previewing) api().stop_preview();
+  pop.classList.add('gone');
+  setTimeout(() => api().close(), 300);
+};
+
+// Confirm only the displayed picture and words, even if a transcript arrives mid-click.
+for (const [id, method] of [['send', 'send_now'], ['cancel-draft', 'cancel_draft']]) {
+  const button = $(id);
+  const displayed = () => id === 'send' && S.picture
+    ? [S.call_id, S.draft_id, S.draft || ''] : [S.call_id, S.draft_id];
+  let target;
+  button.onpointerdown = () => { target = displayed(); };
+  button.onpointercancel = () => { target = null; };
+  button.onclick = event => {
+    const args = event.detail && target ? target : displayed();
+    const [call, draft] = args;
+    target = null;
+    if (call === S.call_id && draft === S.draft_id && (S.draft || S.picture) && !button.disabled) {
+      if (method === 'cancel_draft') relay?.port.postMessage('discard');
+      api()[method](...args);
+    }
+  };
+}
+$('stop').onclick = () => {
+  output.muted = true;
+  api().stop_speaking(S.call_id);
+};
+$('replay').onclick = () => api().replay(S.call_id);
+$('open-t3').onclick = () => api().open_link('thread');
+
+const ptt = $('ptt');
+let holdSequence = 0;
+function press() {
+  if (pressed || !active() || S.muted || S.pointing || S.question?.blocked || !holdToTalk()) return;
+  pressed = true;
+  api().hold(S.call_id, true, ++holdSequence);
+}
+function release() {
+  if (!pressed) return;
+  pressed = false;
+  setMic(false);
+  api().hold(S.call_id, false, ++holdSequence);
+}
+ptt.onpointerdown = e => {
+  if (e.button !== 0 || !e.isPrimary) return;
+  ptt.setPointerCapture(e.pointerId);
+  press();
+};
+ptt.onpointerup = ptt.onpointercancel = ptt.onlostpointercapture = release;
+ptt.onkeydown = e => { if (e.key === ' ' && !e.repeat) press(); };
+ptt.onkeyup = e => { if (e.key === ' ') release(); };
+window.addEventListener('blur', release);
+
 // The thread picker: recent unsettled threads from T3, grouped by project. Picking one switches the call.
 function ago(iso) {
   const minutes = Math.round((Date.now() - Date.parse(iso)) / 60000);
@@ -473,7 +1128,9 @@ function ago(iso) {
 }
 function renderThreads() {
   const list = $('threads');
-  if (!list.classList.contains('open')) return;
+  const key = JSON.stringify([S.thread, S.threads, S.threadError]);
+  if (key === lastThreads) return;
+  lastThreads = key;
   list.replaceChildren();
   const empty = text => { const line = document.createElement('div'); line.className = 'empty'; line.textContent = text; list.append(line); };
   if (S.threads == null) empty('Loading threads…');
@@ -492,35 +1149,84 @@ function renderThreads() {
     if (thread.working) item.insertAdjacentHTML('beforeend', '<span class="dot"></span>');
     const name = document.createElement('span');
     name.className = 'name';
-    name.textContent = thread.title;
+    name.textContent = name.title = thread.title;
     const time = document.createElement('small');
     time.textContent = ago(thread.updated);
     item.append(name, time);
-    item.onclick = () => { closeThreads(); if (thread.id !== S.thread) api().switch_thread(thread.id); };
+    item.onclick = () => {
+      closeThreads();
+      if (thread.id !== S.thread) api().switch_thread(thread.id);
+      else if (!active()) api().call_back();
+    };
     list.append(item);
   }
-  // Grow the popup so the floating list fits inside the window.
-  pop.style.minHeight = (list.offsetTop + list.offsetHeight + 8) + 'px';
 }
 function closeThreads() {
-  $('threads').classList.remove('open');
-  pop.style.minHeight = '';
+  $('threads').hidden = true;
+  $('pick-thread').setAttribute('aria-expanded', 'false');
 }
-$('pick-thread').onclick = () => {
-  if ($('threads').classList.contains('open')) return closeThreads();
-  $('threads').classList.add('open');
+function openThreads() {
+  if (S.previewing) return;
+  closeSettings();
+  $('threads').hidden = false;
+  $('pick-thread').setAttribute('aria-expanded', 'true');
+  lastThreads = '';
   renderThreads();
   api().list_threads();
-};
+}
+$('pick-thread').onclick = () => $('threads').hidden ? openThreads() : closeThreads();
+
+function closeSettings() {
+  stopTests();
+  pendingVoice = '';
+  closeChoices();
+  $('settings').hidden = true;
+  $('gear').classList.remove('on');
+  $('gear').setAttribute('aria-expanded', 'false');
+  fit();
+}
 $('gear').onclick = () => {
-  const open = $('settings').classList.toggle('open');
-  $('gear').classList.toggle('on', open);
-  if (open) renderSettings(true);
+  if (!$('settings').hidden) return closeSettings();
+  closeThreads();
+  $('settings').hidden = false;
+  $('gear').classList.add('on');
+  $('gear').setAttribute('aria-expanded', 'true');
+  if (usingApi() ? !S.has_key : !S.account) tab = 'usage';
+  renderSettings(true);
   fit();
 };
-setInterval(tick, 500);
+for (const button of document.querySelectorAll('.tabs button')) {
+  button.onclick = () => {
+    if (button.dataset.tab === tab) return;
+    tab = button.dataset.tab;
+    stopTests();
+    pendingVoice = '';
+    $('details').scrollTop = 0;
+    renderSettings(true);
+  };
+}
+document.addEventListener('pointerdown', e => {
+  if (choices && !choices.contains(e.target) && !choices.owner.contains(e.target)) closeChoices();
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || e.target instanceof HTMLInputElement) return;
+  if (choices) closeChoices();
+  else if (!$('threads').hidden) closeThreads();
+  else if (enlarged) zoomPicture(false);
+  else closeSettings();
+});
+$('details').addEventListener('scroll', () => {
+  if (choices && choices.anchorScroll !== $('details').scrollTop) closeChoices();
+});
+setInterval(tick, 250);
 // Compact while calling; wider with the settings open, so their labels stay on one line.
-const fit = () => api().resize($('settings').classList.contains('open') ? 300 : 240, document.body.offsetHeight);
+function fit() {
+  // Keep the call buttons fixed and let just the details scroll on a small or scaled display.
+  $('details').style.setProperty('--room', Math.max(140, window.screen.availHeight - 130) + 'px');
+  $('preview-window').style.setProperty('--preview-height', Math.max(120, window.screen.availHeight - 400) + 'px');
+  const width = enlarged ? Math.min(780, window.screen.availWidth - 36) : S.picture || !$('settings').hidden ? 300 : 240;
+  api().resize(width, document.body.offsetHeight);
+}
 window.addEventListener('pywebviewready', () => new ResizeObserver(fit).observe(document.body));
 </script>
 </body>

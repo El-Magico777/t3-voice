@@ -1,18 +1,24 @@
 """Windows popup, its state, and the WebView2 bridge."""
 import asyncio
+import base64
+from contextlib import suppress
 import ctypes
 from ctypes import wintypes
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import threading
 from time import time
 from urllib.parse import urlsplit
+import webbrowser
 
 import webview
 
-from local_state import read_json, write_json
+from conversation import Conversation
+from live import VOICES
+from local_state import VoiceError, read_json, write_json
 
 
 POPUP_TIMEOUT = 30
@@ -25,9 +31,11 @@ def device_name(label):
 
 
 SETTINGS = {  # name: (default, step, lowest, highest)
+    "budget": (10, 1, 0, 500),  # monthly T3 Voice estimate in USD
+    "warning": (80, 5, 5, 95),  # percent
     "quiet": (3.0, 0.5, 0.5, 10.0),  # seconds without new words that end a sentence
     "idle": (2.0, 0.5, 0.5, 30.0),   # minutes of listening without speech before hanging up
-    "wait": (3.0, 1.0, 1.0, 60.0),   # minutes to wait for a T3 answer before leaving it in T3
+    "wait": (3.0, 1.0, 1.0, 60.0),   # minutes before marking an answer as slow
 }
 
 
@@ -46,14 +54,22 @@ class View:
         self.limited = set()
         self.device = ""
         self.settings = {name: default for name, (default, *_) in SETTINGS.items()} | {
-            "voice": "", "mic": "", "appearance": "system", "light": "t3", "dark": "t3", "sleep": "off"}
-        self.voices = []
+            "provider": "chatgpt", "api_voice": "marin", "standby": "off", "eagerness": "low",
+            "shortcut": "off", "ptt": "off", "point": "off", "mic": "", "appearance": "system", "light": "t3", "dark": "t3",
+            "sleep": "off", "debug_log": "off", "auto_switch": "off"}
+        self.api_voices = [dict(id=k, label=v, sample=True) for k, v in VOICES.items()]
+        self.api = self.codex = None
+        self.provider = "chatgpt"
+        self.closing = self.previewing = self.has_key = False
+        self.project = self.link = self.hotkey_error = self.usage_note = ""
+        self.reset_voices()
+        self.reset_call()
         self.mics = []
         self.thread = ""
         self.threads = None
         self.thread_error = ""
-        self.muted = False
         self.opening_mic = False
+        self.muted = False
         self.asleep = True
         self.live = False
         self.t0 = self.t1 = None
@@ -62,13 +78,66 @@ class View:
         self.closed = asyncio.Event()
         self.loaded = asyncio.Event()
 
+    def reset_voices(self):
+        self.voices, self.samples, self.account_voice, self.voice_note = [], {}, "", ""
+
+    def reset_call(self):
+        self.call_id = secrets.token_hex(10)
+        self.hold_sequence = 0
+        self.session = None
+        self.held = False
+        self.draft = self.delivery = ""
+        self.draft_id = self.deadline = 0
+        self.picture = None
+        self.question = None
+        self.can_replay = self.has_reply = self.summary = False
+        self.asleep = False
+        self.sample_done = asyncio.Event()
+        self.sample_started = False
+
+    @property
+    def blocked(self):
+        return bool(self.question and self.question["blocked"])
+
+    @property
+    def audio_idle(self):
+        return self.state == "ended" and not self.previewing and not self.closing
+
+    @property
+    def hold_to_talk(self):
+        return self.settings["ptt"] == "on" or bool(self.picture and self.picture.get("pointed"))
+
+    @property
+    def mic_open(self):
+        return (not self.muted and not self.blocked and self.state != "ended"
+                and (not self.hold_to_talk or self.held))
+
+    def hold(self, pressed):
+        if not self.hold_to_talk or self.muted or self.blocked or not self.session or self.session.pointing:
+            return
+        self.held = bool(pressed)
+        if self.held:
+            self.wake.set()
+        self.session.mic()
+        self.push()
+
+    def playback(self, playing):
+        if self.previewing:
+            if playing:
+                self.sample_started = True
+            elif self.sample_started:
+                self.sample_done.set()
+        elif self.session:
+            self.session.playback(bool(playing))
+
     def set(self, state, note=""):
         now = time() * 1000
         if state == "connecting" and self.state != "connecting":
             self.t0 = self.t1 = None
         elif state == "listening":
             self.t0 = self.t0 or now
-            self.limited.discard(self.account)
+            if self.provider == "chatgpt":
+                self.limited.discard(self.account)
         elif state == "ended" and self.state != "ended" and self.t0:
             self.t1 = now
         # A call stays live while it reconnects, for example after a thread switch.
@@ -89,49 +158,66 @@ class View:
         async with asyncio.timeout(POPUP_TIMEOUT):
             await self.loaded.wait()
             if not self.ready:
-                raise RuntimeError("The T3 Voice window is closed.")
+                raise VoiceError("The T3 Voice window is closed.")
             await asyncio.to_thread(self.window.evaluate_js,
-                                    f"Promise.resolve().then(() => {code}).catch(e => ({{voiceError: String(e)}}))", resolve)
+                                    f"Promise.resolve().then(() => {code}).catch(() => ({{voiceError: true}}))", resolve)
             value = await result
         if isinstance(value, dict) and "voiceError" in value:
-            raise RuntimeError(value["voiceError"])
+            raise VoiceError("Audio unavailable. Check your devices and call back.")
         return value
 
-    async def start_audio(self):
+    async def open_mic(self, code):
         self.opening_mic = True
         try:
-            opened = await self.js(f"start({json.dumps(self.muted)}, {json.dumps(self.settings['mic'])})")
+            return await self.js(code)
         finally:
             self.opening_mic = False
+
+    async def start_audio(self):
+        opened = await self.open_mic(f"start({json.dumps(not self.mic_open)}, {json.dumps(self.settings['mic'])})")
+        if not isinstance(opened, dict):
+            raise VoiceError("The microphone could not start.")
         labels = opened["mics"]
         self.mics = [dict(id=name, label=device_name(name)) for name in labels if name and labels.count(name) == 1]
         if opened["device"] is None:
             self.device = ""
-            raise RuntimeError("Choose an available microphone in Settings, then call back.")
+            raise VoiceError("Choose an available microphone in Settings, then call back.")
         self.device = device_name(opened["device"])
 
-    async def stop_audio(self):
+    async def stop_audio(self, *, capture_only=False):
         if self.ready:
             try:
-                await asyncio.wait_for(self.js("hangUp()"), 3)
-            except (TimeoutError, RuntimeError, webview.errors.WebViewException):
+                async with asyncio.timeout(3):
+                    await self.js("stopCapture()" if capture_only else "hangUp()")
+            except (OSError, RuntimeError, webview.errors.WebViewException):
                 # A stuck renderer must not keep recording an ended call.
                 self.ready = False
                 self.window.destroy()
 
     def toggle_mute(self):
         self.muted = not self.muted
+        self.held = False
+        if self.session:
+            self.session.mic()
         if not self.muted:
             self.wake.set()
         self.push()
 
     def push(self):
         if self.ready:
-            data = dict(state=self.state, note=self.note, title=self.title, account=self.account,
-                        accounts=[dict(name=name, limited=name in self.limited) for name in self.accounts],
-                        device=self.device, muted=self.muted, asleep=self.asleep, t0=self.t0, t1=self.t1,
-                        settings=self.settings, ranges=SETTINGS, voices=self.voices, mics=self.mics,
-                        thread=self.thread, threads=self.threads, threadError=self.thread_error)
+            data = {field: getattr(self, field) for field in (
+                "state", "note", "title", "project", "account", "device", "muted", "asleep", "t0", "t1",
+                "settings", "voices", "mics", "thread", "threads", "call_id", "held", "draft", "draft_id",
+                "deadline", "picture", "question", "delivery", "can_replay", "has_reply", "summary", "provider", "has_key",
+                "account_voice", "voice_note", "api_voices", "previewing", "closing", "hotkey_error")}
+            data.update(ranges=SETTINGS, usage=self.spending.snapshot(self.settings),
+                        threadError=self.thread_error,
+                        pointing=bool(self.session and self.session.pointing),
+                        accounts=[dict(name=n, limited=n in self.limited) for n in self.accounts])
+            self.post(data)
+
+    def post(self, data):
+        if self.ready:
             # Status updates have no return value. Waiting for the renderer here
             # would also block hang-up and the microphone cleanup timeout.
             from System import Action
@@ -201,6 +287,117 @@ class Api:
     def _run(self, coroutine):
         asyncio.run_coroutine_threadsafe(coroutine, self._view.loop)
 
+    def _active(self, call_id, action, *args):
+        def dispatch():
+            v = self._view
+            if call_id == v.call_id and v.session:
+                action(v.session, *args)
+        self._view.loop.call_soon_threadsafe(dispatch)
+
+    def send_now(self, call_id, draft_id, picture_text=""):
+        self._active(call_id, Conversation.submit, draft_id, True, picture_text)
+
+    def pick_window(self, call_id, draft_id):
+        self._active(call_id, Conversation.begin_picture, draft_id)
+
+    def select_window(self, call_id, draft_id, index):
+        self._active(call_id, Conversation.select_window, draft_id, index)
+
+    def picture_preview(self, call_id, draft_id):
+        # Return the exact PNG once. Never include it in repeated state updates.
+        v = self._view
+        session = v.session
+        if session and v.call_id == call_id and v.draft_id == draft_id and v.state != "ended":
+            image = session.screenshot
+            if image:
+                return base64.b64encode(image).decode("ascii")
+        return ""
+
+    def cancel_draft(self, call_id, draft_id):
+        def cancel(session):
+            if session.view.draft_id == draft_id:
+                session.discard()
+        self._active(call_id, cancel)
+
+    def answer_question(self, call_id, request_id, option):
+        self._active(call_id, Conversation.answer, request_id, option)
+
+    def stop_speaking(self, call_id):
+        self._active(call_id, Conversation.stop)
+
+    def replay(self, call_id):
+        self._active(call_id, Conversation.replay)
+
+    def hold(self, call_id, pressed, sequence):
+        def apply(session):
+            # pywebview bridge callbacks can arrive out of order on separate threads.
+            if sequence > session.view.hold_sequence:
+                session.view.hold_sequence = sequence
+                session.view.hold(pressed)
+        self._active(call_id, apply)
+
+    def speech_started(self, call_id):
+        self._active(call_id, Conversation.speech_started)
+
+    def speech_continues(self, call_id, draft_id):
+        def extend(session):
+            v = session.view
+            if v.draft_id == draft_id and v.draft and v.mic_open and not v.held:
+                session.schedule()
+        self._active(call_id, extend)
+
+    def playback(self, call_id, playing):
+        def update():
+            if call_id == self._view.call_id:
+                self._view.playback(playing)
+        self._view.loop.call_soon_threadsafe(update)
+
+    def live_event(self, token, event):
+        audio = self._view.api
+        if audio:
+            self._view.loop.call_soon_threadsafe(audio.receive, token, event)
+
+    def refresh_voices(self):
+        self._run(self._calls.voices(self._view.account))
+
+    def set_account_voice(self, account, choice):
+        self._run(self._calls.voices(account, choice))
+
+    def preview_voice(self, provider, choice):
+        self._run(self._calls.preview(provider, choice))
+
+    def stop_preview(self):
+        sample = self._calls.sample
+        if sample:
+            self._view.loop.call_soon_threadsafe(lambda: sample.cancelling() or sample.cancel())
+
+    def manage_key(self):
+        self._run(self._calls.key())
+
+    def remove_key(self):
+        self._run(self._calls.key(remove=True))
+
+    def open_link(self, destination):
+        urls = {
+            "keys": "https://platform.openai.com/api-keys",
+            "claim": "https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions",
+            "limits": "https://platform.openai.com/settings/organization/limits",
+            "credits": "https://platform.openai.com/settings/organization/billing/credit-grants",
+            "chatgpt": "https://chatgpt.com/",
+        }
+        if destination == "thread":
+            url = self._view.link
+            if self._view.thread and re.fullmatch(rf"t3-thread://v2/[\w-]+/{re.escape(self._view.thread)}", url):
+                with suppress(OSError):
+                    os.startfile(url)
+                    return
+            self._view.loop.call_soon_threadsafe(self._view.set, self._view.state, "Open this thread in T3 Code.")
+        elif destination in urls:
+            webbrowser.open(urls[destination])
+
+    def test_microphone(self, call_id, test_id):
+        self._run(self._calls.test_microphone(call_id, test_id))
+
     def toggle_mute(self):
         self._view.loop.call_soon_threadsafe(self._view.toggle_mute)
 
@@ -210,8 +407,12 @@ class Api:
     def hang_up(self):
         self._run(self._calls.hang_up())
 
-    def audio_failed(self):
-        self._run(self._calls.hang_up("Audio disconnected. Check the microphone and call back."))
+    def audio_failed(self, call_id):
+        async def stop_current():
+            if call_id == self._view.call_id:
+                await self._calls.hang_up("Audio disconnected. Check the microphone and call back.")
+
+        self._run(stop_current())
 
     def call_back(self):
         self._run(self._calls.call_back())
@@ -240,7 +441,14 @@ class Api:
     def resize(self, width, height):
         """Fit the window to the popup and clip it to its rounded corners."""
         window = self._view.window
+        x, y = window.x, window.y
+        display = next((s for s in webview.screens if s.x <= x < s.x + s.width and s.y <= y < s.y + s.height),
+                       webview.screens[0])
+        left = max(display.x, min(x, display.x + display.width - width - 8))
+        top = max(display.y, min(y, display.y + display.height - height - 8))
         window.resize(width, height)
+        if (x, y) != (left, top):
+            window.move(left, top)
         handle = window.native.Handle.ToInt64()
         scale = user32.GetDpiForWindow(handle) / 96
         corner = round(2 * RADIUS * scale)

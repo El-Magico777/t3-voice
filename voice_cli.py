@@ -1,5 +1,6 @@
 """Subprocesses for the local T3 CLI and the isolated Codex app-server."""
 import asyncio
+import base64
 from contextlib import asynccontextmanager, suppress
 import json
 import os
@@ -7,28 +8,36 @@ from pathlib import Path
 import re
 import subprocess
 from urllib.parse import urlsplit
+import urllib.request
 import webbrowser
 
-from local_state import log
+from local_state import VoiceError, log
+from t3_link import NoRedirect
 
 
 RPC_TIMEOUT = 25
 
 
-class CodexLimit(RuntimeError):
+class CodexLimit(VoiceError):
+    pass
+
+
+class CodexBusy(VoiceError):
     pass
 
 
 def codex_error(message):
-    if re.search(r"usage[ -]limit|rate[ -]limit|too many requests|quota exceeded", message, re.IGNORECASE):
+    if re.search(r"usage[ -]limit|quota exceeded", message, re.IGNORECASE):
         return CodexLimit("Codex usage limit reached.")
-    return RuntimeError("The Codex connection closed. Try calling back.")
+    if re.search(r"rate[ -]limit|too many requests", message, re.IGNORECASE):
+        return CodexBusy("Too many requests. Try again later.")
+    return VoiceError("The Codex connection closed. Try calling back.")
 
 
 def child_env():
     """Voice uses its own ChatGPT sign-in. Never forward provider keys from the launching terminal."""
     return {key: value for key, value in os.environ.items()
-            if not key.upper().startswith(("CODEX_", "OPENAI_"))
+            if not key.upper().startswith(("CODEX_", "OPENAI_", "ANTHROPIC_", "AZURE_OPENAI_"))
             and not key.upper().endswith(("API_KEY", "AUTH_TOKEN"))}
 
 
@@ -52,7 +61,8 @@ async def stop_cli(process):
         with suppress(ProcessLookupError):
             process.kill()
     with suppress(TimeoutError):
-        await asyncio.wait_for(process.wait(), 1)
+        async with asyncio.timeout(1):
+            await process.wait()
 
 
 class Codex:
@@ -68,7 +78,7 @@ class Codex:
     def disconnected(self, _reader):
         for response in self.requests.values():
             if not response.done():
-                response.set_exception(RuntimeError("The Codex connection closed."))
+                response.set_exception(VoiceError("The Codex connection closed."))
         self.events.put_nowait(("closed", {}))
 
     async def send(self, message):
@@ -77,7 +87,7 @@ class Codex:
 
     async def rpc(self, method, params):
         if self.reader.done():
-            raise RuntimeError("The Codex connection closed.")
+            raise VoiceError("The Codex connection closed.")
         self.serial += 1
         key = self.serial
         response = self.requests[key] = asyncio.get_running_loop().create_future()
@@ -94,13 +104,14 @@ class Codex:
             if "method" in message:
                 if "id" in message:
                     reply = {"id": message["id"], "error": {"code": -32601, "message": "No local tools"}}
-                    await asyncio.wait_for(self.send(reply), RPC_TIMEOUT)
+                    async with asyncio.timeout(RPC_TIMEOUT):
+                        await self.send(reply)
                 elif message["method"].startswith(("thread/realtime/", "account/login/completed")):
                     self.events.put_nowait((message["method"], message["params"]))
                 elif message["method"] in ("error", "turn/completed"):
                     body = message["params"]
                     error = body.get("error") or body.get("turn", {}).get("error") or {}
-                    if isinstance(codex_error(error.get("message", "")), CodexLimit):
+                    if isinstance(codex_error(error.get("message", "")), (CodexLimit, CodexBusy)):
                         self.events.put_nowait(("limit", error))
             else:
                 response = self.requests.get(message.get("id"))
@@ -113,7 +124,7 @@ class Codex:
     async def event(self):
         while True:
             if self.reader.done() and self.events.empty():
-                raise RuntimeError("The Codex connection closed.")
+                raise VoiceError("The Codex connection closed.")
             method, body = await self.events.get()
             if method == "thread/realtime/closed" and self.stopped and not self.stopped.done():
                 self.stopped.set_result(None)
@@ -127,29 +138,31 @@ class Codex:
         """Close the voice connection on purpose. Its closing notice arrives through event(), so someone must be reading events."""
         self.stopped = asyncio.get_running_loop().create_future()
         await self.rpc("thread/realtime/stop", {"threadId":thread})
-        await asyncio.wait_for(self.stopped, 5)
+        async with asyncio.timeout(5):
+            await self.stopped
 
     async def close(self):
         self.process.stdin.close()
         try:
-            await asyncio.wait_for(self.process.wait(), 4)
+            async with asyncio.timeout(4):
+                await self.process.wait()
         except TimeoutError:
             await stop_cli(self.process)
         await cancel_tasks(self.reader)
 
 
-async def t3(t3_cli, *args, speech=None, timeout=180):
+async def show_thread(t3_cli, thread):
+    """The CLI only looks up the launch target. All message delivery uses the authorized MCP link."""
     process = await asyncio.create_subprocess_exec(
-        t3_cli, "thread", *args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, env=child_env(), creationflags=subprocess.CREATE_NO_WINDOW)
+        t3_cli, "thread", "show", "--json", "--messages", "0", thread, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=child_env(), creationflags=subprocess.CREATE_NO_WINDOW)
     try:
-        stdout, _ = await asyncio.wait_for(process.communicate(speech), timeout)
+        async with asyncio.timeout(30):
+            stdout, _ = await process.communicate()
     finally:
         await stop_cli(process)
-    if process.returncode == 2 and args[0] == "send" and "--wait" in args:
-        raise RuntimeError("T3 needs your input. Check the thread.")
     if process.returncode:
-        raise RuntimeError("T3 could not return the thread or the answer.")
+        raise VoiceError("T3 could not return the thread.")
     return json.loads(stdout)
 
 
@@ -160,21 +173,23 @@ async def copy_sign_in_code(t3_cli):
         "--scope", "settings:write", "--scope", "source-control:write", "--ttl", "10m", "--label", "T3 Voice", "--json",
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=child_env(), creationflags=subprocess.CREATE_NO_WINDOW)
     try:
-        stdout, _ = await asyncio.wait_for(process.communicate(), 60)
+        async with asyncio.timeout(60):
+            stdout, _ = await process.communicate()
     finally:
         await stop_cli(process)
     if process.returncode:
-        raise RuntimeError("T3 could not create a sign-in code.")
+        raise VoiceError("T3 could not create a sign-in code.")
     code = json.loads(stdout)["credential"]
     clip = await asyncio.create_subprocess_exec(
         Path(os.environ["SystemRoot"]) / "System32" / "clip.exe",
         stdin=subprocess.PIPE, env=child_env(), creationflags=subprocess.CREATE_NO_WINDOW)
     try:
-        await asyncio.wait_for(clip.communicate(code.encode("utf-16-le")), 5)
+        async with asyncio.timeout(5):
+            await clip.communicate(code.encode("utf-16-le"))
     finally:
         await stop_cli(clip)
     if clip.returncode:
-        raise RuntimeError("Could not copy the sign-in code.")
+        raise VoiceError("Could not copy the sign-in code.")
 
 
 @asynccontextmanager
@@ -190,7 +205,8 @@ async def open_codex(home):
     try:
         await codex.rpc("initialize", {"clientInfo":{"name":"t3_voice","version":"0.1.0"},
                                        "capabilities":{"experimentalApi":True}})
-        await asyncio.wait_for(codex.send({"method": "initialized"}), RPC_TIMEOUT)
+        async with asyncio.timeout(RPC_TIMEOUT):
+            await codex.send({"method": "initialized"})
         yield codex
     finally:
         await codex.close()
@@ -203,19 +219,42 @@ async def login(home):
         try:
             url = urlsplit(result["authUrl"])
             if url.scheme != "https" or url.hostname != "auth.openai.com":
-                raise RuntimeError("Codex did not return an official sign-in link.")
+                raise VoiceError("Codex did not return an official sign-in link.")
             if not await asyncio.to_thread(webbrowser.open, url.geturl()):
-                raise RuntimeError("Could not open the browser.")
+                raise VoiceError("Could not open the browser.")
             async with asyncio.timeout(300):
                 while True:
                     method, body = await codex.event()
                     if method == "account/login/completed" and body.get("loginId") == login_id:
                         if not body["success"]:
-                            raise RuntimeError("The sign-in did not finish.")
+                            raise VoiceError("The sign-in did not finish.")
                         break
         except (asyncio.CancelledError, TimeoutError, RuntimeError):
             try:
-                await asyncio.wait_for(codex.rpc("account/login/cancel", {"loginId":login_id}), 3)
+                async with asyncio.timeout(3):
+                    await codex.rpc("account/login/cancel", {"loginId":login_id})
             except (RuntimeError, OSError, TimeoutError):
                 pass
             raise
+
+
+def sample_url(url):
+    if not isinstance(url, str):
+        return False
+    parsed = urlsplit(url)
+    return (parsed.scheme == "https" and parsed.hostname is not None
+            and parsed.hostname.endswith((".openai.com", ".oaistatic.com", ".oaiusercontent.com", ".chatgpt.com"))
+            and not parsed.username and not parsed.password and parsed.port in (None, 443))
+
+
+def sample_audio(url):
+    """Load a bounded, public account sample. No credentials, redirects or remote HTML in the WebView."""
+    if not sample_url(url):
+        raise ValueError("Untrusted voice sample")
+    client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    with client.open(url, timeout=8) as response:
+        kind = response.headers.get_content_type()
+        data = response.read(2_000_001)
+    if not re.fullmatch(r"audio/[\w.+-]+", kind) or not 0 < len(data) <= 2_000_000:
+        raise ValueError("Invalid voice sample")
+    return f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"
